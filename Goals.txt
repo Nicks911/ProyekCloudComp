@@ -1,0 +1,643 @@
+# CampusEvents: College Event Management and Attendance Platform
+
+## 1. Project Overview
+
+CampusEvents is a web application where college clubs and event organizers can create events, students can discover and register for them, and administrators can manage the platform.
+
+The advanced version will include:
+
+- Event discovery and registration
+- Organizer and administrator dashboards
+- QR-code attendance
+- Email and in-app notifications
+- Paid events and test-mode payments
+- Digital participation certificates
+- Event feedback and analytics
+
+## 2. User Roles
+
+### Student
+
+- Create an account and log in
+- Browse, search, and filter events
+- View event details
+- Register for or cancel an event
+- Favorite events
+- View registration history
+- Check in with a QR code
+- Receive notifications
+- Download participation certificates
+- Submit event feedback
+
+### Event Organizer
+
+- Create, edit, publish, and cancel events
+- Upload event posters
+- Define event capacity, schedule, location, category, and price
+- View registered participants
+- Generate attendance QR codes
+- Scan student QR codes
+- Export attendance data
+- Send announcements to participants
+- View event analytics
+- Issue certificates
+
+### Administrator
+
+- Manage users and account status
+- Approve or reject organizers
+- Approve, edit, or remove events
+- Manage event categories and campus locations
+- View platform-wide statistics
+- Review complaints and reports
+- Manage featured events and payments
+- Suspend accounts
+
+## 3. Recommended Feature Scope
+
+### Stage 1: Core Platform
+
+- Authentication and authorization
+- Student, organizer, and administrator roles
+- Event creation and management
+- Event browsing and search
+- Student registration
+- Capacity limits
+- Organizer participant lists
+- Administrator dashboard
+
+### Stage 2: Advanced Event Features
+
+- QR-code attendance
+- Event reminders
+- Email notifications
+- Calendar export
+- Event feedback and ratings
+- Organizer analytics
+- Attendance CSV export
+- Event favorites
+
+### Stage 3: Premium Features
+
+- Online payments
+- Digital certificates
+- Discount codes
+- Revenue reports
+- Waitlists for full events
+- Event recommendations
+- Real-time notifications
+- Public certificate verification
+
+## 4. Technology Stack
+
+### Frontend
+
+- React
+- React Router
+- Tailwind CSS or Bootstrap
+- Axios
+- React Hook Form
+- Recharts for analytics
+- QR-code scanning library
+
+### Backend
+
+- Node.js
+- Express.js
+- JWT authentication
+- bcrypt for password hashing
+- Multer or a cloud upload service for images
+- Nodemailer or an email provider
+- Stripe test mode for payments
+
+### Database and Infrastructure
+
+- PostgreSQL
+- Prisma ORM
+- Vercel for the frontend
+- Render, Railway, or Azure App Service for the backend
+- Neon, Supabase, Railway PostgreSQL, or Azure Database for PostgreSQL
+- Cloudinary or Azure Blob Storage for images
+
+### Development Tools
+
+- Git and GitHub
+- Postman or Insomnia
+- ESLint and Prettier
+- Jest and Supertest
+- Playwright for browser testing
+
+## 5. Suggested Project Structure
+
+```text
+campus-events/
+├── client/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── layouts/
+│   │   ├── hooks/
+│   │   ├── services/
+│   │   ├── context/
+│   │   └── routes/
+│   └── package.json
+├── server/
+│   ├── src/
+│   │   ├── controllers/
+│   │   ├── routes/
+│   │   ├── middleware/
+│   │   ├── services/
+│   │   ├── validators/
+│   │   ├── utils/
+│   │   └── app.js
+│   └── package.json
+├── prisma/
+│   ├── schema.prisma
+│   └── seed.js
+└── README.md
+```
+
+## 6. Database Entities
+
+### User
+
+```text
+id
+name
+email
+passwordHash
+role
+studentId
+profileImage
+isActive
+createdAt
+updatedAt
+```
+
+Roles:
+
+```text
+STUDENT
+ORGANIZER
+ADMIN
+```
+
+### OrganizerProfile
+
+```text
+id
+userId
+organizationName
+description
+logo
+approvalStatus
+createdAt
+```
+
+### Event
+
+```text
+id
+organizerId
+categoryId
+title
+description
+posterUrl
+location
+startDate
+endDate
+capacity
+registrationDeadline
+price
+status
+createdAt
+updatedAt
+```
+
+Event statuses:
+
+```text
+DRAFT
+PENDING_APPROVAL
+PUBLISHED
+REJECTED
+CANCELLED
+COMPLETED
+```
+
+### Registration
+
+```text
+id
+eventId
+studentId
+registrationStatus
+paymentStatus
+registeredAt
+cancelledAt
+```
+
+Rules:
+
+- A student cannot register for the same event twice.
+- Registration closes when capacity is reached.
+- Registration closes after the deadline.
+
+### Attendance
+
+```text
+id
+eventId
+studentId
+checkedInAt
+checkedInBy
+checkInMethod
+```
+
+### Category
+
+```text
+id
+name
+description
+```
+
+Example categories:
+
+- Academic
+- Sports
+- Arts
+- Technology
+- Career
+- Social
+- Competition
+
+### Payment
+
+```text
+id
+registrationId
+amount
+currency
+provider
+transactionId
+status
+paidAt
+```
+
+### Certificate
+
+```text
+id
+eventId
+studentId
+certificateNumber
+issuedAt
+fileUrl
+verificationCode
+```
+
+### Notification
+
+```text
+id
+userId
+title
+message
+type
+isRead
+createdAt
+```
+
+### Feedback
+
+```text
+id
+eventId
+studentId
+rating
+comment
+createdAt
+```
+
+## 7. Main Pages
+
+### Public Pages
+
+- Landing page
+- Event discovery page
+- Event details page
+- Login and registration pages
+- About page
+- Certificate verification page
+
+### Student Pages
+
+- Student dashboard
+- My registrations
+- Favorite events
+- Notification center
+- QR attendance page
+- Certificates page
+- Profile settings
+- Feedback page
+
+### Organizer Pages
+
+- Organizer dashboard
+- Create event page
+- Edit event page
+- My events
+- Event participant list
+- QR attendance scanner
+- Event analytics
+- Certificate management
+- Organizer profile
+
+### Administrator Pages
+
+- Administrator dashboard
+- User management
+- Organizer approval page
+- Event approval page
+- Category management
+- Payment reports
+- Complaint management
+- Platform analytics
+
+## 8. REST API Design
+
+### Authentication
+
+```text
+POST /api/auth/register
+POST /api/auth/login
+POST /api/auth/logout
+GET  /api/auth/me
+POST /api/auth/forgot-password
+POST /api/auth/reset-password
+```
+
+### Events
+
+```text
+GET    /api/events
+GET    /api/events/:id
+POST   /api/events
+PATCH  /api/events/:id
+DELETE /api/events/:id
+POST   /api/events/:id/publish
+POST   /api/events/:id/cancel
+```
+
+### Registrations
+
+```text
+POST   /api/events/:id/register
+DELETE /api/events/:id/register
+GET    /api/users/me/registrations
+GET    /api/events/:id/registrations
+```
+
+### Attendance
+
+```text
+GET  /api/events/:id/attendance-token
+POST /api/events/:id/check-in
+GET  /api/events/:id/attendance
+GET  /api/events/:id/attendance/export
+```
+
+### Payments
+
+```text
+POST /api/registrations/:id/payment
+POST /api/payments/webhook
+GET  /api/payments/:id
+```
+
+### Certificates
+
+```text
+POST /api/events/:id/certificates
+GET  /api/users/me/certificates
+GET  /api/certificates/verify/:code
+```
+
+### Administration
+
+```text
+GET   /api/admin/users
+PATCH /api/admin/users/:id/status
+GET   /api/admin/events/pending
+PATCH /api/admin/events/:id/approve
+PATCH /api/admin/events/:id/reject
+GET   /api/admin/analytics
+```
+
+## 9. Business Rules
+
+1. Only approved organizers can publish events.
+2. An event requires a title, description, date, location, capacity, and category before publishing.
+3. The end date must be later than the start date.
+4. A student cannot register after the deadline.
+5. A student cannot register when the event is full.
+6. Paid registrations require successful payment confirmation.
+7. Only registered students can check in.
+8. A student can check in only once per event.
+9. Certificates are issued only to students marked as attended.
+10. Organizers can manage only their own events.
+11. Administrators can manage all platform data.
+12. Cancelled events notify all registered students.
+
+## 10. Development Milestones
+
+### Milestone 1: Project Setup
+
+- Initialize the React frontend.
+- Initialize the Express backend.
+- Configure PostgreSQL and Prisma.
+- Configure environment variables.
+- Set up Git workflow.
+- Add ESLint and Prettier.
+- Create the initial database schema.
+
+**Result:** The application runs locally with the frontend, backend, and database connected.
+
+### Milestone 2: Authentication
+
+- Build registration and login.
+- Hash passwords.
+- Add JWT authentication.
+- Add protected routes.
+- Implement role-based authorization.
+- Build the profile page.
+
+**Result:** All three user roles can log in and access the correct dashboard.
+
+### Milestone 3: Event Management
+
+- Create the event form.
+- Add event validation.
+- Upload event posters.
+- Build the organizer event list.
+- Implement event editing and cancellation.
+- Add the administrator approval workflow.
+
+**Result:** Organizers can submit events and administrators can approve them.
+
+### Milestone 4: Event Discovery and Registration
+
+- Build the event listing page.
+- Add search and filters.
+- Build the event details page.
+- Add registration and cancellation.
+- Enforce capacity and deadline rules.
+- Create student registration history.
+
+**Result:** Students can find and register for events.
+
+### Milestone 5: Attendance
+
+- Generate registration QR codes.
+- Create the organizer QR scanner.
+- Add attendance validation.
+- Prevent duplicate check-ins.
+- Add attendance list and CSV export.
+
+**Result:** Organizers can track event attendance.
+
+### Milestone 6: Notifications
+
+- Add in-app notifications.
+- Add event reminders.
+- Add cancellation notifications.
+- Add organizer announcements.
+- Integrate email notifications.
+
+**Result:** Users receive important event updates.
+
+### Milestone 7: Payments
+
+- Integrate Stripe test mode.
+- Create payment checkout.
+- Handle payment webhooks.
+- Track payment status.
+- Add payment receipts.
+- Add an organizer revenue summary.
+
+**Result:** The platform supports paid events safely in test mode.
+
+### Milestone 8: Certificates and Feedback
+
+- Generate certificates.
+- Add unique verification codes.
+- Build public certificate verification.
+- Add event ratings and feedback.
+- Show feedback analytics.
+
+**Result:** Students receive verifiable certificates and organizers receive feedback.
+
+### Milestone 9: Analytics and Deployment
+
+- Add administrator analytics.
+- Add organizer analytics.
+- Optimize database queries.
+- Add production environment variables.
+- Deploy the frontend, backend, and database.
+- Configure CORS and HTTPS.
+- Add monitoring and error logging.
+
+**Result:** The project is publicly accessible and ready for demonstration.
+
+## 11. Testing Plan
+
+### Unit Tests
+
+Test:
+
+- Password validation
+- Event validation
+- Capacity calculations
+- Registration rules
+- Payment status handling
+- Certificate code generation
+
+### API Tests
+
+Test:
+
+- Authentication
+- Unauthorized access
+- Role restrictions
+- Event CRUD operations
+- Registration and cancellation
+- Duplicate registration prevention
+- Attendance check-in
+- Administrator approval workflow
+
+### Frontend Tests
+
+Test:
+
+- Login form
+- Event search and filtering
+- Registration button states
+- Organizer event form
+- Administrator approval controls
+- QR check-in screen
+
+### End-to-End Demonstration Flow
+
+1. Administrator logs in.
+2. Administrator approves an organizer.
+3. Organizer creates an event.
+4. Administrator approves the event.
+5. Student discovers the event.
+6. Student registers and completes payment.
+7. Organizer scans the student's QR code.
+8. Attendance is recorded.
+9. Organizer issues a certificate.
+10. Student downloads the certificate.
+11. Anyone verifies the certificate publicly.
+
+## 12. Security Requirements
+
+- Hash passwords with bcrypt or Argon2.
+- Store secrets only in environment variables.
+- Validate all request bodies.
+- Use role-based authorization on the backend.
+- Never rely only on hidden frontend buttons for authorization.
+- Use parameterized database queries through Prisma.
+- Restrict file upload type and size.
+- Verify payment webhooks.
+- Add rate limiting to login and registration endpoints.
+- Sanitize user-generated text.
+- Configure CORS for trusted frontend origins.
+- Avoid exposing private participant information publicly.
+
+## 13. Minimum Viable Version and Demo Goals
+
+The minimum successful version should include:
+
+1. Three user roles
+2. Authentication
+3. Organizer event creation
+4. Administrator event approval
+5. Student event discovery
+6. Student event registration
+7. Capacity-limit enforcement
+8. Organizer participant list
+9. Basic dashboards
+
+After the core version works, add these features in order:
+
+1. QR-code attendance
+2. Notifications
+3. Payments in test mode
+4. Digital certificates
+5. Feedback
+6. Analytics
+7. Deployment
+
+For the final presentation, demonstrate the complete flow from event creation and approval through student registration, payment, QR attendance, certificate generation, and certificate verification.
