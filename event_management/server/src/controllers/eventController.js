@@ -16,7 +16,18 @@ export async function getEvent(request, response, next) {
       response.status(404).json({ error: 'Event not found' });
       return;
     }
+
     response.json({ data: event });
+  } catch (error) {
+    next(error);
+  }
+
+}
+
+export async function listManagedEvents(request, response, next) {
+  try {
+    const events = await EventModel.findManagedByUser(request.user);
+    response.json({ data: events });
   } catch (error) {
     next(error);
   }

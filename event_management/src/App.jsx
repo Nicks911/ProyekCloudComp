@@ -1,7 +1,10 @@
-import { Link, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { Event } from './models/Event.js';
 import { EventCard } from './components/EventCard.jsx';
 import { EventsPage } from './pages/EventsPage.jsx';
+import { LoginPage } from './pages/LoginPage.jsx';
+import { ProtectedRoute } from './components/ProtectedRoute.jsx';
+import { useAuth } from './context/useAuth.js';
 
 const featuredEvents = [
   new Event({ title: 'Innovation & Technology Fair', category: 'Technology', date: 'Nov 14, 2026', location: 'Main Hall', seats: 120 }),
@@ -36,18 +39,20 @@ function HomePage() {
 }
 
 function App() {
+  const { user, logout } = useAuth();
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <Link className="brand" to="/">Campus<span>Events</span></Link>
-        <nav><Link to="/events">Explore</Link><Link to="/organize">Organize</Link><Link to="/login" className="button button--small">Sign in</Link></nav>
+        <nav><Link to="/events">Explore</Link><Link to="/organize">Organize</Link>{user ? <><span>{user.name}</span><button className="button button--small" onClick={logout}>Sign out</button></> : <Link to="/login" className="button button--small">Sign in</Link>}</nav>
       </header>
       <main>
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/events" element={<EventsPage events={featuredEvents} />} />
-          <Route path="/organize" element={<section className="section page-section"><span className="eyebrow">For organizers</span><h1>Bring your event to campus.</h1><p className="lead">Organizer tools for creating events, managing registrations, checking attendance, and measuring impact are coming in the next milestone.</p><Link className="button button--primary" to="/events">Browse existing events</Link></section>} />
-          <Route path="/login" element={<section className="section page-section"><span className="eyebrow">Welcome back</span><h1>Sign in</h1><p className="lead">Authentication is part of Milestone 2.</p></section>} />
+          <Route path="/organize" element={<ProtectedRoute roles={['ORGANIZER', 'ADMIN']}><section className="section page-section"><span className="eyebrow">For organizers</span><h1>Bring your event to campus.</h1><p className="lead">Organizer tools for creating events, managing registrations, checking attendance, and measuring impact are coming in the next milestone.</p><Link className="button button--primary" to="/events">Browse existing events</Link></section></ProtectedRoute>} />
+          <Route path="/login" element={user ? <Navigate to="/events" replace /> : <LoginPage />} />
         </Routes>
       </main>
       <footer><span className="brand">Campus<span>Events</span></span><span>College event management, made simple.</span></footer>

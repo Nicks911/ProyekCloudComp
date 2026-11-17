@@ -17,4 +17,12 @@ export class EventModel {
       include: { category: true, organizer: { select: { id: true, name: true } } },
     });
   }
+
+  static async findManagedByUser(user) {
+    return prisma.event.findMany({
+      where: user.role === 'ADMIN' ? {} : { organizerId: user.id },
+      include: { category: true },
+      orderBy: { startDate: 'asc' },
+    });
+  }
 }

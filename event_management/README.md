@@ -32,7 +32,10 @@ The frontend runs at `http://localhost:5173` and the API runs at
 `http://localhost:4000`.
 
 The API health endpoint is `GET /api/health`. Event endpoints are
-`GET /api/events` and `GET /api/events/:id`.
+`GET /api/events` and `GET /api/events/:id`. Authentication endpoints are
+`POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, and
+`POST /api/auth/logout`. Authentication uses an httpOnly cookie, so API clients
+must send credentials.
 
 ## Useful commands
 
@@ -43,8 +46,9 @@ npm run db:generate
 npm run db:migrate
 ```
 
-Copy `server/.env.example` to `server/.env` and set `DATABASE_URL` before using
-the database commands or event API. The Prisma client is generated automatically
+Copy `server/.env.example` to `server/.env` and set `DATABASE_URL` and a long,
+random `JWT_SECRET` before using the database commands or auth/event API. The
+Prisma client is generated automatically
 when the server dependencies are installed. If it is missing, run:
 
 ```powershell
