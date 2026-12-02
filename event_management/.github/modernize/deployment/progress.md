@@ -1,9 +1,9 @@
 # CampusEvents Project Progress
 
-> **Last reviewed:** 2026-10-30  
+> **Last reviewed:** 2026-12-02
 > **Project location:** `event_management`  
 > **Main plan:** [Goals.txt](../../../Goals.txt)  
-> **Current stage:** Foundation complete; authentication and database setup are next
+> **Current stage:** Local application features complete; production deployment is next
 
 ## Status legend
 
@@ -20,18 +20,18 @@
 | Frontend starter | ✅ Done | 100% |
 | Backend starter API | ✅ Done | 100% |
 | Data model and Prisma schema | ✅ Done | 100% |
-| Authentication and authorization | ⬜ Not started | 0% |
-| Event management | 🟡 In progress | 25% |
-| Student registration | ⬜ Not started | 0% |
-| Organizer dashboard | ⬜ Not started | 0% |
-| Admin dashboard | ⬜ Not started | 0% |
-| QR attendance | ⬜ Not started | 0% |
-| Notifications | ⬜ Not started | 0% |
-| Payments | ⬜ Not started | 0% |
-| Certificates | ⬜ Not started | 0% |
-| Feedback and analytics | ⬜ Not started | 0% |
+| Authentication and authorization | ✅ Done | 100% |
+| Event management | ✅ Done | 100% |
+| Student registration | ✅ Done | 100% |
+| Organizer dashboard | ✅ Done | 100% |
+| Admin dashboard | ✅ Done | 100% |
+| QR attendance | ✅ Done | 100% |
+| Notifications | ✅ Done | 100% |
+| Payments | ✅ Implemented; provider config pending | 90% |
+| Certificates | ✅ Done | 100% |
+| Feedback and analytics | ✅ Done | 100% |
 | Cloud deployment | 🟡 Prepared, not deployed | 70% |
-| Automated testing | 🟡 Basic validation only | 25% |
+| Automated testing | 🟡 Unit/health validation; DB flows pending | 45% |
 
 ## Completed work
 
@@ -101,59 +101,60 @@
 - 🟡 Prisma schema has not been applied to the production Neon database
 - 🟡 Cloud Run service has not been deployed
 - 🟡 Docker image build was not run locally because Docker is unavailable
-- 🟡 `/api/events` requires a database with seeded data
-- 🟡 Login page is currently a placeholder
-- 🟡 Event data shown in the frontend is currently sample data
-- 🟡 No automated unit, integration, or end-to-end test suite exists yet
+- 🟡 Live Stripe test credentials and SMTP configuration have not been supplied
+- 🟡 Local poster storage is ephemeral and needs durable object storage before Cloud Run
+- 🟡 Database-backed integration and end-to-end flows have not been run
+- ✅ Frontend event discovery now uses the API; no sample event fallback remains
+- ✅ Core event, registration, attendance, notification, payment, certificate, feedback, and analytics features are implemented
 
 ## Next tasks
 
 ### Milestone 2 — Authentication
 
-- [ ] Add registration API
-- [ ] Add login API
-- [ ] Hash passwords with bcrypt or Argon2
-- [ ] Add JWT access-token handling
-- [ ] Add authentication middleware
-- [ ] Add role-based authorization middleware
-- [ ] Add protected frontend routes
-- [ ] Replace the login placeholder with a working form
-- [ ] Add authentication tests
+- [x] Add registration API
+- [x] Add login API
+- [x] Hash passwords with bcrypt or Argon2
+- [x] Add JWT access-token handling
+- [x] Add authentication middleware
+- [x] Add role-based authorization middleware
+- [x] Add protected frontend routes
+- [x] Replace the login placeholder with a working form
+- [x] Add authentication tests
 
 ### Milestone 3 — Event management
 
-- [ ] Add organizer event creation form
-- [ ] Add event validation with Zod
-- [ ] Add create-event API
-- [ ] Add update-event API
-- [ ] Add cancel-event API
-- [ ] Add event ownership checks
-- [ ] Add event poster upload
-- [ ] Add admin event approval workflow
-- [ ] Replace sample frontend events with API data
+- [x] Add organizer event creation form
+- [x] Add event validation with Zod
+- [x] Add create-event API
+- [x] Add update-event API
+- [x] Add cancel-event API
+- [x] Add event ownership checks
+- [x] Add event poster upload
+- [x] Add admin event approval workflow
+- [x] Replace sample frontend events with API data
 
 ### Milestone 4 — Registration
 
-- [ ] Add student registration API
-- [ ] Enforce event capacity
-- [ ] Enforce registration deadline
-- [ ] Prevent duplicate registration
-- [ ] Add registration cancellation
-- [ ] Add “My registrations” page
-- [ ] Add student dashboard
+- [x] Add student registration API
+- [x] Enforce event capacity
+- [x] Enforce registration deadline
+- [x] Prevent duplicate registration
+- [x] Add registration cancellation
+- [x] Add “My registrations” page
+- [x] Add student dashboard
 
 ### Milestones 5–8 — Advanced features
 
-- [ ] Add QR-code attendance
-- [ ] Add attendance CSV export
-- [ ] Add in-app notifications
-- [ ] Add email notifications
-- [ ] Add Stripe test-mode payments
-- [ ] Add payment webhook handling
-- [ ] Add digital certificates
-- [ ] Add public certificate verification
-- [ ] Add event feedback and ratings
-- [ ] Add organizer and admin analytics
+- [x] Add QR-code attendance
+- [x] Add attendance CSV export
+- [x] Add in-app notifications
+- [x] Add email notifications (SMTP-configurable)
+- [x] Add Stripe test-mode payments
+- [x] Add payment webhook handling
+- [x] Add digital certificates
+- [x] Add public certificate verification
+- [x] Add event feedback and ratings
+- [x] Add organizer and admin analytics
 
 ### Milestone 9 — Production deployment
 
@@ -175,6 +176,7 @@
 - ✅ `npm run lint`
 - ✅ `npm run build`
 - ✅ `npm run db:generate`
+- ✅ `npm test --prefix server`
 - ✅ `npm ci --prefix server`
 - ✅ Local API health check
 - ✅ Local production-style frontend serving
@@ -203,3 +205,30 @@ When completing work, update this file with:
 - Fixed Prisma schema placement and client generation.
 - Verified lint, production build, Prisma generation, and local production-style serving.
 - Next recommended task: configure Neon and implement authentication.
+
+#### 2026-11-19
+
+- Completed registration, login, logout, and current-user authentication endpoints.
+- Added bcrypt password hashing, JWT httpOnly cookie handling, and role-based middleware.
+- Added protected organizer routes and frontend login/register flow.
+- Added automated middleware/token tests and split the Express app from the listener for testability.
+- Verified lint, production build, Prisma client generation, and server authentication tests.
+- Next recommended task: implement organizer event creation and validation.
+- Added organizer event create, update, managed-list, and cancel APIs.
+- Added Zod validation for required fields, date ordering, registration deadline, capacity, and price.
+- Added ownership checks so organizers cannot modify another organizer's events.
+- Added organizer event management UI with draft creation, managed event list, and cancellation.
+- Added event validation tests and verified lint, build, and server tests.
+- Next recommended task: add admin event approval and replace sample event data with API data.
+
+#### 2026-12-02
+
+- Added validated local poster uploads, organizer applications, event approval/rejection, and live event discovery from the API.
+- Added student registration/cancellation with transactional capacity, deadline, and duplicate checks; participant lists; and student dashboards.
+- Added expiring attendance QR codes, organizer scanning, duplicate check-in prevention, and CSV export.
+- Added in-app notifications, optional SMTP delivery, participant announcements, Stripe test-mode checkout/webhook verification, and payment/refund status handling.
+- Added attendee-only certificate issuance/download and public verification, feedback/ratings, and organizer/admin analytics.
+- Added local setup, integration configuration, and deployment limitation documentation.
+- Verified Prisma client generation, 12 backend tests (including health and registration rules), frontend production build, and project lint.
+- Live Neon schema application, Cloud Run deployment, real Stripe/SMTP configuration, and database-backed integration/E2E tests remain blocked on external setup. Local poster storage is ephemeral and must be replaced with durable object storage before enabling uploads on Cloud Run.
+- Next recommended task: configure Neon/GCP, provision durable image storage, then run end-to-end flows against the deployed database.

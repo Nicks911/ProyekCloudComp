@@ -7,4 +7,4 @@ coverage/
 *.log
 prisma/*.db
 prisma/*.db-journal
-server/prisma/migrations/
+server/uploads/

@@ -93,6 +93,7 @@ model Event {
   registrationDeadline DateTime
   price                Decimal        @default(0) @db.Decimal(10, 2)
   status               EventStatus    @default(DRAFT)
+  reviewNote           String?
   organizer            User           @relation("EventOrganizer", fields: [organizerId], references: [id])
   category             Category       @relation(fields: [categoryId], references: [id])
   registrations        Registration[]
@@ -117,20 +118,23 @@ model Registration {
   event              Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
   student            User               @relation(fields: [studentId], references: [id], onDelete: Cascade)
   payment            Payment?
+  attendance         Attendance?
+  feedback           Feedback?
 
   @@unique([eventId, studentId])
   @@index([studentId, registrationStatus])
 }
 
 model Attendance {
-  id            String   @id @default(cuid())
+  id            String       @id @default(cuid())
   eventId       String
   studentId     String
-  checkedInAt   DateTime @default(now())
+  checkedInAt   DateTime     @default(now())
   checkedInBy   String?
-  checkInMethod String   @default("QR_CODE")
-  event         Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  student       User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  checkInMethod String       @default("QR_CODE")
+  event         Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  student       User         @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  registration  Registration @relation(fields: [eventId, studentId], references: [eventId, studentId], onDelete: Cascade)
 
   @@unique([eventId, studentId])
 }
@@ -142,6 +146,7 @@ model Payment {
   currency       String        @default("USD")
   provider       String
   transactionId  String?       @unique
+  checkoutSessionId String?    @unique
   status         PaymentStatus @default(PENDING)
   paidAt         DateTime?
   registration   Registration  @relation(fields: [registrationId], references: [id], onDelete: Cascade)
@@ -183,6 +188,7 @@ model Feedback {
   createdAt DateTime @default(now())
   event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
   student   User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  registration Registration @relation(fields: [eventId, studentId], references: [eventId, studentId], onDelete: Cascade)
 
   @@unique([eventId, studentId])
 }

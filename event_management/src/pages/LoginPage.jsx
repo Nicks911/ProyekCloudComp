@@ -19,12 +19,10 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      if (isRegistering) {
-        await register(form);
-      } else {
-        await login({ email: form.email, password: form.password });
-      }
-      navigate('/events');
+      const authenticatedUser = isRegistering
+        ? await register(form)
+        : await login({ email: form.email, password: form.password });
+      navigate(authenticatedUser.role === 'ADMIN' ? '/admin' : authenticatedUser.role === 'ORGANIZER' ? '/organize' : '/dashboard');
     } catch (requestError) {
       setError(requestError.message);
     } finally {

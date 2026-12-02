@@ -3,7 +3,7 @@ import { UserModel } from '../models/UserModel.js';
 
 const authCookieName = 'campus_events_token';
 
-function getJwtSecret() {
+export function getJwtSecret() {
   if (!process.env.JWT_SECRET) {
     throw new Error('JWT_SECRET is required to use authentication');
   }
@@ -33,7 +33,7 @@ export function clearAuthCookie(response) {
 
 export async function requireAuth(request, response, next) {
   try {
-    const token = request.cookies[authCookieName];
+    const token = request.cookies?.[authCookieName];
     if (!token) {
       response.status(401).json({ error: 'Authentication required' });
       return;

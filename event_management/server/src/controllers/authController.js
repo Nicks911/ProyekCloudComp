@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { UserModel } from '../models/UserModel.js';
+import { prisma } from '../db.js';
 import { clearAuthCookie, createAuthToken, setAuthCookie } from '../middleware/auth.js';
 
 const credentialsSchema = z.object({
@@ -82,4 +83,44 @@ export function me(request, response) {
 export function logout(_request, response) {
   clearAuthCookie(response);
   response.status(204).send();
+}
+
+const organizerApplicationSchema = z.object({
+  organizationName: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(1000).optional().default(''),
+});
+
+export async function applyAsOrganizer(request, response, next) {
+  try {
+    const input = organizerApplicationSchema.parse(request.body);
+    const existing = await prisma.organizerProfile.findUnique({
+      where: { userId: request.user.id },
+    });
+    if (existing?.approvalStatus === 'APPROVED') {
+      response.status(409).json({ error: 'Your organizer account is already approved' });
+      return;
+    }
+
+    const profile = await prisma.organizerProfile.upsert({
+      where: { userId: request.user.id },
+      create: {
+        userId: request.user.id,
+        organizationName: input.organizationName,
+        description: input.description,
+        approvalStatus: 'PENDING',
+      },
+      update: {
+        organizationName: input.organizationName,
+        description: input.description,
+        approvalStatus: 'PENDING',
+      },
+    });
+    response.status(201).json({ data: profile });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      response.status(400).json({ error: 'Invalid organizer application', details: error.flatten().fieldErrors });
+      return;
+    }
+    next(error);
+  }
 }

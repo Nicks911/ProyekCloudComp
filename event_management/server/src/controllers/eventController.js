@@ -1,4 +1,33 @@
+import { randomUUID } from 'node:crypto';
+import { unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileTypeFromBuffer } from 'file-type';
+import { prisma } from '../db.js';
 import { EventModel } from '../models/EventModel.js';
+import { uploadDirectory } from '../middleware/upload.js';
+import { notifyEventParticipants, notifyUsers } from '../services/notifications.js';
+import { eventInputSchema } from '../validators/eventValidator.js';
+
+function serializeEventInput(input) {
+  return {
+    ...input,
+    startDate: new Date(input.startDate),
+    endDate: new Date(input.endDate),
+    registrationDeadline: new Date(input.registrationDeadline),
+    price: input.price.toFixed(2),
+    posterUrl: input.posterUrl || null,
+  };
+}
+
+function canManageEvent(user, event) {
+  return user.role === 'ADMIN' || event.organizerId === user.id;
+}
+
+function validationError(response, error) {
+  if (!(error instanceof Error) || !error.issues) return false;
+  response.status(400).json({ error: 'Invalid event data', details: error.flatten().fieldErrors });
+  return true;
+}
 
 export async function listPublishedEvents(_request, response, next) {
   try {
@@ -12,7 +41,7 @@ export async function listPublishedEvents(_request, response, next) {
 export async function getEvent(request, response, next) {
   try {
     const event = await EventModel.findById(request.params.id);
-    if (!event) {
+    if (!event || event.status !== 'PUBLISHED') {
       response.status(404).json({ error: 'Event not found' });
       return;
     }
@@ -24,10 +53,226 @@ export async function getEvent(request, response, next) {
 
 }
 
+export async function submitEvent(request, response, next) {
+  try {
+    const event = await EventModel.findById(request.params.id);
+    if (!event) {
+      response.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    if (!canManageEvent(request.user, event)) {
+      response.status(403).json({ error: 'You can only manage your own events' });
+      return;
+    }
+    if (event.status !== 'DRAFT' && event.status !== 'REJECTED') {
+      response.status(409).json({ error: 'Only draft or rejected events can be submitted' });
+      return;
+    }
+    if (request.user.role !== 'ADMIN') {
+      const profile = await prisma.organizerProfile.findUnique({
+        where: { userId: request.user.id },
+        select: { approvalStatus: true },
+      });
+      if (profile?.approvalStatus !== 'APPROVED') {
+        response.status(403).json({ error: 'Organizer approval is required before submitting events' });
+        return;
+      }
+    }
+
+    const updated = await prisma.event.update({
+      where: { id: event.id },
+      data: { status: 'PENDING_APPROVAL', reviewNote: null },
+      include: EventModel.eventInclude,
+    });
+    response.json({ data: updated });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listPendingEvents(_request, response, next) {
+  try {
+    const events = await prisma.event.findMany({
+      where: { status: 'PENDING_APPROVAL' },
+      include: EventModel.eventInclude,
+      orderBy: { createdAt: 'asc' },
+    });
+    response.json({ data: events });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function reviewEvent(request, response, next) {
+  try {
+    if (!['approve', 'reject'].includes(request.params.decision)) {
+      response.status(400).json({ error: 'Decision must be approve or reject' });
+      return;
+    }
+    const event = await EventModel.findById(request.params.id);
+    if (!event) {
+      response.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    if (event.status !== 'PENDING_APPROVAL') {
+      response.status(409).json({ error: 'Only pending events can be reviewed' });
+      return;
+    }
+
+    const decision = request.params.decision;
+    const reviewNote = typeof request.body?.note === 'string' ? request.body.note.trim().slice(0, 1000) : '';
+    const updated = await prisma.event.update({
+      where: { id: event.id },
+      data: {
+        status: decision === 'approve' ? 'PUBLISHED' : 'REJECTED',
+        reviewNote: decision === 'reject' ? reviewNote || 'Event was not approved' : null,
+      },
+      include: EventModel.eventInclude,
+    });
+    await notifyUsers([event.organizerId], {
+      title: `Event ${decision === 'approve' ? 'approved' : 'rejected'}`,
+      message: decision === 'approve'
+        ? `${event.title} is now visible to students.`
+        : `${event.title} was not approved: ${updated.reviewNote}`,
+      type: 'EVENT_REVIEW',
+    });
+    response.json({ data: updated });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function setEventPoster(request, response, next) {
+  try {
+    const event = await EventModel.findById(request.params.id);
+    if (!event) {
+      response.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    if (!canManageEvent(request.user, event)) {
+      response.status(403).json({ error: 'You can only manage your own events' });
+      return;
+    }
+    if (!request.file) {
+      response.status(400).json({ error: 'Choose an image to upload' });
+      return;
+    }
+
+    const detectedType = await fileTypeFromBuffer(request.file.buffer);
+    if (!detectedType || !['image/jpeg', 'image/png', 'image/webp'].includes(detectedType.mime)) {
+      response.status(400).json({ error: 'Poster must contain a valid JPEG, PNG, or WebP image' });
+      return;
+    }
+
+    const filename = `${randomUUID()}${detectedType.ext === 'jpeg' ? '.jpg' : `.${detectedType.ext}`}`;
+    const posterUrl = `/uploads/${filename}`;
+    const filePath = path.join(uploadDirectory, filename);
+    await writeFile(filePath, request.file.buffer, { flag: 'wx' });
+    let updated;
+    try {
+      updated = await prisma.event.update({
+        where: { id: event.id },
+        data: {
+          posterUrl,
+          ...(event.status === 'PUBLISHED' && request.user.role !== 'ADMIN'
+            ? { status: 'PENDING_APPROVAL', reviewNote: null }
+            : {}),
+        },
+        include: EventModel.eventInclude,
+      });
+    } catch (error) {
+      await unlink(filePath);
+      throw error;
+    }
+    response.json({ data: updated });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function listManagedEvents(request, response, next) {
   try {
     const events = await EventModel.findManagedByUser(request.user);
     response.json({ data: events });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function createEvent(request, response, next) {
+  try {
+    const input = eventInputSchema.parse(request.body);
+    const event = await EventModel.create({
+      organizerId: request.user.id,
+      ...serializeEventInput(input),
+    });
+    response.status(201).json({ data: event });
+  } catch (error) {
+    if (validationError(response, error)) return;
+    next(error);
+  }
+}
+
+export async function updateEvent(request, response, next) {
+  try {
+    const currentEvent = await EventModel.findById(request.params.id);
+    if (!currentEvent) {
+      response.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    if (!canManageEvent(request.user, currentEvent)) {
+      response.status(403).json({ error: 'You can only manage your own events' });
+      return;
+    }
+
+    const input = eventInputSchema.parse(request.body);
+    const activeRegistrations = await prisma.registration.count({
+      where: { eventId: currentEvent.id, registrationStatus: 'ACTIVE' },
+    });
+    if (input.capacity < activeRegistrations) {
+      response.status(409).json({ error: 'Capacity cannot be lower than the active registration count' });
+      return;
+    }
+    if (activeRegistrations && Number(input.price) !== Number(currentEvent.price)) {
+      response.status(409).json({ error: 'Price cannot change while active registrations exist' });
+      return;
+    }
+    const event = await EventModel.update(request.params.id, {
+      ...serializeEventInput(input),
+      ...(currentEvent.status === 'PUBLISHED' && request.user.role !== 'ADMIN'
+        ? { status: 'PENDING_APPROVAL', reviewNote: null }
+        : {}),
+    });
+    response.json({ data: event });
+  } catch (error) {
+    if (validationError(response, error)) return;
+    next(error);
+  }
+}
+
+export async function cancelEvent(request, response, next) {
+  try {
+    const currentEvent = await EventModel.findById(request.params.id);
+    if (!currentEvent) {
+      response.status(404).json({ error: 'Event not found' });
+      return;
+    }
+    if (!canManageEvent(request.user, currentEvent)) {
+      response.status(403).json({ error: 'You can only manage your own events' });
+      return;
+    }
+    if (currentEvent.status === 'CANCELLED') {
+      response.json({ data: currentEvent });
+      return;
+    }
+
+    const event = await EventModel.cancel(request.params.id);
+    await notifyEventParticipants(event.id, {
+      title: 'Event cancelled',
+      message: `${event.title} has been cancelled by its organizer.`,
+      type: 'EVENT_UPDATE',
+    });
+    response.json({ data: event });
   } catch (error) {
     next(error);
   }

@@ -9,7 +9,8 @@
     "lint": "eslint . && npm run lint --prefix server",
     "format": "prettier --write .",
     "db:generate": "npm run prisma:generate --prefix server",
-    "db:migrate": "npm run prisma:migrate --prefix server"
+    "db:migrate": "npm run prisma:migrate --prefix server",
+    "db:push": "npm run prisma:push --prefix server"
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
@@ -25,6 +26,7 @@
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
+    "@zxing/browser": "^0.1.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.5.0"

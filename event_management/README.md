@@ -25,35 +25,77 @@ From this directory:
 
 ```powershell
 npm install
+npm install --prefix server
 npm run dev
 ```
 
 The frontend runs at `http://localhost:5173` and the API runs at
 `http://localhost:4000`.
 
-The API health endpoint is `GET /api/health`. Event endpoints are
-`GET /api/events` and `GET /api/events/:id`. Authentication endpoints are
-`POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, and
-`POST /api/auth/logout`. Authentication uses an httpOnly cookie, so API clients
-must send credentials.
+The API health endpoint is `GET /api/health`. Students can browse events,
+register/cancel, review their registrations, and access check-in QR codes from
+the student dashboard. Organizers can apply for approval, create and submit
+events, upload posters, manage participants, scan attendance QR codes, export
+attendance CSV, send announcements, and issue certificates. Administrators can
+approve organizers/events, suspend accounts, and view platform analytics.
+
+Authentication endpoints are `POST /api/auth/register`, `POST /api/auth/login`,
+`GET /api/auth/me`, `POST /api/auth/logout`, and
+`POST /api/auth/organizer-application`. The main feature routes include:
+
+- `GET /api/events`, `GET /api/events/:id`, `POST /api/events`, and
+  `POST /api/events/:id/submit`
+- `POST /api/events/:id/register`, `DELETE /api/events/:id/register`, and
+  `GET /api/users/me/registrations`
+- `GET /api/events/:id/attendance-token`, `POST /api/events/:id/check-in`, and
+  `GET /api/events/:id/attendance/export`
+- `POST /api/registrations/:id/payment` and `POST /api/payments/webhook`
+- `GET /api/users/me/certificates` and `GET /api/certificates/verify/:code`
+- `GET /api/notifications` and `GET /api/admin/analytics`
+- `POST /api/events/:id/certificates`, `POST /api/events/:id/feedback`, and
+  `GET /api/events/:id/feedback`
+- `GET /api/organizer/events/:id/analytics` and
+  `GET /api/admin/organizers/pending`
+
+Authentication uses an httpOnly cookie, so API clients must send credentials.
 
 ## Useful commands
 
 ```powershell
 npm run build
 npm run lint
+npm test --prefix server
 npm run db:generate
 npm run db:migrate
 ```
 
 Copy `server/.env.example` to `server/.env` and set `DATABASE_URL` and a long,
-random `JWT_SECRET` before using the database commands or auth/event API. The
+random `JWT_SECRET` before using the database commands or auth/event API. Use
+`npm run db:push` for a new local database, or `npm run db:migrate` when
+migration history exists. The
 Prisma client is generated automatically
 when the server dependencies are installed. If it is missing, run:
 
 ```powershell
 npm run db:generate
 ```
+
+### Optional service integrations
+
+- Poster files are limited to 5 MB and validated as JPEG, PNG, or WebP. Local
+  uploads are stored in `server/uploads` by default; configure `UPLOAD_DIR` to
+  change the path. This local disk storage is not persistent on Cloud Run, so
+  use durable object storage before production deployment.
+- Email delivery is enabled only when `SMTP_HOST` and `SMTP_FROM` are configured.
+  In-app notifications work without an SMTP service.
+- Stripe checkout requires an `sk_test_` key in `STRIPE_SECRET_KEY` and a
+  webhook signing secret in `STRIPE_WEBHOOK_SECRET`. Forward test events to
+  `http://localhost:4000/api/payments/webhook`. Live Stripe keys are deliberately
+  rejected; webhook events are signature-verified before payment status changes.
+- New accounts are students. Students apply to become organizers; an existing
+  administrator must review the application and event submissions. Bootstrap
+  the initial administrator through a trusted database operation; there is no
+  public admin-registration path.
 
 ## Deploy to Google Cloud Run with Neon
 
@@ -112,3 +154,9 @@ Use migrations for later schema changes.
 
 Never put `DATABASE_URL` in `vite.config.js`, frontend source, Docker images, or
 Git. Store it in Cloud Secret Manager as shown above.
+
+The production deployment also requires a `JWT_SECRET` secret and appropriate
+`CLIENT_URL`/`APP_URL` values. Configure Stripe and SMTP secrets only when those
+integrations are enabled. Local poster uploads use ephemeral container storage;
+do not enable poster uploads on Cloud Run until a durable object-storage backend
+is configured.
