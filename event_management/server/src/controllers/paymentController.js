@@ -3,6 +3,7 @@ import { docToObject, toIso } from '../db/helpers.js';
 import { notifyUsers } from '../services/notifications.js';
 import { publishDomainEvent } from '../services/pubsub.js';
 import { getAppUrl, getStripe } from '../services/stripe.js';
+import { httpError } from '../utils/httpError.js';
 
 export async function createPaymentCheckout(request, response, next) {
   try {
@@ -56,25 +57,35 @@ export async function createPaymentCheckout(request, response, next) {
     }
     await paymentRef.set(basePayment, { merge: true });
 
-    const session = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      customer_email: request.user.email,
-      line_items: [{
-        quantity: 1,
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(Number(event.price) * 100),
-          product_data: { name: event.title },
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer_email: request.user.email,
+        line_items: [{
+          quantity: 1,
+          price_data: {
+            currency: 'usd',
+            unit_amount: Math.round(Number(event.price) * 100),
+            product_data: { name: event.title },
+          },
+        }],
+        success_url: `${appUrl}/dashboard?payment=success`,
+        cancel_url: `${appUrl}/dashboard?payment=cancelled`,
+        metadata: {
+          registrationId: regId,
+          eventId: registration.eventId,
+          studentId: registration.studentId,
         },
-      }],
-      success_url: `${appUrl}/dashboard?payment=success`,
-      cancel_url: `${appUrl}/dashboard?payment=cancelled`,
-      metadata: {
-        registrationId: regId,
-        eventId: registration.eventId,
-        studentId: registration.studentId,
-      },
-    });
+      });
+    } catch (stripeError) {
+      const status = stripeError?.statusCode && stripeError.statusCode >= 400 && stripeError.statusCode < 500
+        ? stripeError.statusCode
+        : 502;
+      throw httpError(status, `Stripe checkout failed: ${stripeError?.message || 'Unable to start payment'}`, {
+        expose: true,
+      });
+    }
 
     await paymentRef.update({ checkoutSessionId: session.id, updatedAt: new Date() });
     response.json({ data: { checkoutUrl: session.url } });
