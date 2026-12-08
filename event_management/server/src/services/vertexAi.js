@@ -69,6 +69,91 @@ function createMockDescription(input) {
   return `Join us for ${input.title}${input.category ? `, an exciting ${input.category} session` : ''}${input.location ? ` hosted at ${input.location}` : ''}. Tailored${input.targetAudience ? ` for ${input.targetAudience}` : ' for campus students'}, this event brings participants together for hands-on learning and community connection.${input.highlights ? `\n\nHighlights include: ${input.highlights}.` : ''}`;
 }
 
+function extractInteractionText(interaction) {
+  if (!interaction) return '';
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+
+  if (Array.isArray(interaction.steps)) {
+    const parts = [];
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const item of step.content) {
+          if (item?.type === 'text' && typeof item.text === 'string') {
+            parts.push(item.text);
+          }
+        }
+      }
+    }
+    const combined = parts.join('').trim();
+    if (combined) return combined;
+  }
+
+  if (Array.isArray(interaction.outputs)) {
+    const parts = interaction.outputs
+      .filter((item) => typeof item?.text === 'string')
+      .map((item) => item.text);
+    const combined = parts.join('').trim();
+    if (combined) return combined;
+  }
+
+  return '';
+}
+
+async function callVertexAi({ ai, config, systemInstruction, prompt }) {
+  let primaryError = null;
+
+  if (config.location === 'global' && ai.interactions?.create) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: config.model,
+        system_instruction: systemInstruction,
+        input: prompt,
+        store: false,
+        generation_config: {
+          max_output_tokens: 2048,
+          thinking_level: 'minimal',
+        },
+      });
+      const text = extractInteractionText(interaction);
+      if (text) return text;
+
+      console.warn('Vertex AI interactions.create returned empty text; falling back to models.generateContent if available.', {
+        model: config.model,
+        status: interaction?.status,
+        stepTypes: Array.isArray(interaction?.steps) ? interaction.steps.map((s) => s?.type) : null,
+      });
+    } catch (error) {
+      primaryError = error;
+      console.warn('Vertex AI interactions.create failed; falling back to models.generateContent if available:', {
+        status: error?.status,
+        message: error?.message,
+        model: config.model,
+        location: config.location,
+      });
+    }
+  }
+
+  if (ai.models?.generateContent) {
+    const response = await ai.models.generateContent({
+      model: config.model,
+      contents: prompt,
+      config: {
+        systemInstruction,
+        maxOutputTokens: 2048,
+      },
+    });
+    const text = (response?.text || '').trim();
+    if (text) return text;
+  }
+
+  if (primaryError) {
+    throw primaryError;
+  }
+  return '';
+}
+
 export async function generateEventDescription(rawInput, {
   organizerId = null,
   clientFactory = null,
@@ -93,40 +178,35 @@ export async function generateEventDescription(rawInput, {
     const ai = clientFactory
       ? clientFactory(config)
       : new GoogleGenAI({
-        enterprise: true,
+        vertexai: true,
         project: config.project,
         location: config.location,
       });
 
     const { systemInstruction, prompt } = buildPrompts(input);
-
-    if (config.location === 'global' && ai.interactions?.create) {
-      const interaction = await ai.interactions.create({
+    try {
+      description = await callVertexAi({ ai, config, systemInstruction, prompt });
+    } catch (error) {
+      console.error('Vertex AI generation failed:', {
+        status: error?.status,
+        name: error?.name,
+        message: error?.message,
         model: config.model,
-        system_instruction: systemInstruction,
-        input: prompt,
-        store: false,
-        generation_config: {
-          max_output_tokens: 700,
-          thinking_level: 'low',
-        },
+        location: config.location,
       });
-      description = (interaction.output_text || '').trim();
-    } else {
-      const response = await ai.models.generateContent({
-        model: config.model,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          maxOutputTokens: 700,
-        },
-      });
-      description = (response.text || '').trim();
+      const status = error?.status && error.status >= 400 && error.status < 500 ? error.status : 502;
+      throw httpError(
+        status,
+        `Vertex AI error (${config.model} @ ${config.location}): ${error?.message || 'Request failed'}`,
+        { expose: true },
+      );
     }
   }
 
   if (!description) {
-    throw httpError(502, 'Gemini on Vertex AI returned an empty event description');
+    throw httpError(502, `Gemini on Vertex AI (${config.model}) returned an empty event description.`, {
+      expose: true,
+    });
   }
 
   if (organizerId) {

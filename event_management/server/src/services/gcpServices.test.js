@@ -210,3 +210,43 @@ test('generateEventDescription uses mock mode when VERTEX_AI_MOCK=true even if G
     else process.env.VERTEX_AI_MOCK = prevMock;
   }
 });
+
+test('generateEventDescription falls back to models.generateContent if interactions.create fails or returns empty', async () => {
+  resetMemoryDb();
+  const prevProject = process.env.GOOGLE_CLOUD_PROJECT;
+  const prevLocation = process.env.VERTEX_AI_LOCATION;
+  const prevMock = process.env.VERTEX_AI_MOCK;
+  process.env.GOOGLE_CLOUD_PROJECT = 'demo-gcp-project';
+  process.env.VERTEX_AI_LOCATION = 'global';
+  process.env.VERTEX_AI_MOCK = 'false';
+
+  try {
+    const result = await generateEventDescription(
+      { title: 'AI Cloud Summit' },
+      {
+        clientFactory: () => ({
+          interactions: {
+            async create() {
+              const err = new Error('Preview interactions unavailable');
+              err.status = 502;
+              throw err;
+            },
+          },
+          models: {
+            async generateContent() {
+              return { text: 'Join AI Cloud Summit to explore serverless Gemini workflows on Google Cloud.' };
+            },
+          },
+        }),
+      },
+    );
+    assert.match(result.description, /AI Cloud Summit/);
+  } finally {
+    if (prevProject === undefined) delete process.env.GOOGLE_CLOUD_PROJECT;
+    else process.env.GOOGLE_CLOUD_PROJECT = prevProject;
+    if (prevLocation === undefined) delete process.env.VERTEX_AI_LOCATION;
+    else process.env.VERTEX_AI_LOCATION = prevLocation;
+    if (prevMock === undefined) delete process.env.VERTEX_AI_MOCK;
+    else process.env.VERTEX_AI_MOCK = prevMock;
+  }
+});

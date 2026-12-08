@@ -5,8 +5,12 @@ function resolveDbMode() {
   const requested = (process.env.DATA_BACKEND || '').trim().toLowerCase();
   if (requested === 'memory') return 'memory';
   if (process.env.NODE_ENV === 'test' && requested !== 'firestore') return 'memory';
-  if (process.env.FIRESTORE_EMULATOR_HOST) return 'firestore-emulator';
-  if (requested === 'firestore' || process.env.GOOGLE_CLOUD_PROJECT || process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  if (process.env.FIRESTORE_EMULATOR_HOST?.trim()) return 'firestore-emulator';
+  if (
+    requested === 'firestore'
+    || process.env.GOOGLE_CLOUD_PROJECT?.trim()
+    || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  ) {
     return 'firestore';
   }
   return 'memory';
@@ -17,11 +21,13 @@ const memoryStore = new MemoryFirestore();
 
 function createFirestoreClient() {
   const options = {};
-  if (process.env.GOOGLE_CLOUD_PROJECT) {
-    options.projectId = process.env.GOOGLE_CLOUD_PROJECT;
+  const projectId = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  const databaseId = process.env.FIRESTORE_DATABASE_ID?.trim();
+  if (projectId) {
+    options.projectId = projectId;
   }
-  if (process.env.FIRESTORE_DATABASE_ID) {
-    options.databaseId = process.env.FIRESTORE_DATABASE_ID;
+  if (databaseId) {
+    options.databaseId = databaseId;
   }
   options.ignoreUndefinedProperties = true;
   return new Firestore(options);

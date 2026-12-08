@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
 import { loadRuntimeSecrets } from '../config/gcpSecrets.js';
-import { db } from '../db/index.js';
+import { db, getDbMode } from '../db/index.js';
 import { normalizeKey } from '../db/helpers.js';
 import { UserModel } from '../models/UserModel.js';
 
@@ -16,6 +16,7 @@ const DEFAULT_CATEGORIES = [
 
 async function seed() {
   await loadRuntimeSecrets();
+  console.log(`Seeding database [mode=${getDbMode()}, project=${process.env.GOOGLE_CLOUD_PROJECT?.trim() || 'none'}]...`);
 
   const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || '';
@@ -59,7 +60,13 @@ async function seed() {
   console.log(`Bootstrapped initial ADMIN account (${created.email}, id=${created.id}).`);
 }
 
-seed().catch((error) => {
-  console.error('Seed failed:', error);
-  process.exit(1);
-});
+seed()
+  .catch((error) => {
+    console.error('Seed failed:', error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (typeof db.terminate === 'function') {
+      await db.terminate().catch(() => {});
+    }
+  });

@@ -325,10 +325,13 @@ gcloud run services update campus-events `
 
 ### Langkah 10.1 — Buat Akun Admin Awal di Cloud Firestore
 
-Jalankan dari lingkungan terpercaya (laptop Anda setelah `gcloud auth application-default login` dengan akses Firestore):
+Pastikan `FIRESTORE_EMULATOR_HOST=""` di `event_management/server/.env` (dan di PowerShell) agar script terhubung ke **Cloud Firestore** di GCP, bukan emulator lokal.
+
+Jalankan dari lingkungan terpercaya (laptop Anda dengan ADC atau `$env:GOOGLE_APPLICATION_CREDENTIALS` yang memiliki akses Firestore):
 
 ```powershell
 cd event_management
+$env:FIRESTORE_EMULATOR_HOST=""
 $env:DATA_BACKEND="firestore"
 $env:GOOGLE_CLOUD_PROJECT="YOUR_GCP_PROJECT_ID"
 $env:ADMIN_EMAIL="admin@campus.edu"

@@ -120,7 +120,7 @@ app.use((error, _request, response, _next) => {
   if (status >= 500) {
     console.error(error);
   }
-  const message = (error.status && error.status < 500) || isMulterLimit
+  const message = error.expose || (error.status && error.status < 500) || isMulterLimit
     ? error.message
     : isNotFoundError(error)
       ? 'Requested record not found'
