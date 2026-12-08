@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+
+jobs:
+  app-and-functions:
+    name: Test, Lint, and Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install application dependencies
+        working-directory: event_management
+        run: |
+          npm ci
+          npm ci --prefix server
+
+      - name: Run application tests, lint, and Vite build
+        working-directory: event_management
+        run: |
+          npm test
+          npm run lint
+          npm run build
+
+      - name: Install and test Cloud Functions worker
+        working-directory: functions/event-worker
+        run: |
+          npm ci
+          npm test
+
+  terraform-validate:
+    name: Validate Terraform
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Format Check
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init & Validate
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false
+          terraform validate

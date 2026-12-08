@@ -1,0 +1,105 @@
+substitutions:
+  _REGION: asia-southeast2
+  _AR_REPOSITORY: campus-events
+  _IMAGE_NAME: campus-events
+  _CLOUD_RUN_SERVICE: campus-events
+  _POSTERS_BUCKET_SUFFIX: campus-events-posters
+  _PUBSUB_EVENTS: campus-events-domain-events
+  _PUBSUB_SCHEDULER: campus-events-scheduler-jobs
+  _VERTEX_LOCATION: global
+  _VERTEX_MODEL: gemini-4-hydrogen
+  _JWT_SECRET_NAME: campus-events-jwt-secret
+  _RUN_SA_NAME: campus-events-run
+  _FN_SA_NAME: campus-events-fn
+  _DEPLOY_FUNCTIONS: "true"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 1. Run backend & Cloud Function tests before building image
+  - id: test-app-and-worker
+    name: node:22-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        npm ci --prefix event_management
+        npm ci --prefix event_management/server
+        npm test --prefix event_management
+        npm run lint --prefix event_management
+        npm ci --prefix functions/event-worker
+        npm test --prefix functions/event-worker
+
+  # 2. Build multi-stage Docker container for Cloud Run
+  - id: build-docker-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:$BUILD_ID
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:latest
+      - -f
+      - event_management/Dockerfile
+      - event_management
+
+  # 3. Push container image to Artifact Registry
+  - id: push-docker-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}
+
+  # 4. Deploy container image to Cloud Run with Secret Manager & GCP env bindings
+  - id: deploy-cloud-run
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_CLOUD_RUN_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:$BUILD_ID
+      - --region=${_REGION}
+      - --platform=managed
+      - --service-account=${_RUN_SA_NAME}@$PROJECT_ID.iam.gserviceaccount.com
+      - --update-env-vars=NODE_ENV=production,DATA_BACKEND=firestore,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GCS_BUCKET_NAME=$PROJECT_ID-${_POSTERS_BUCKET_SUFFIX},GCS_PUBLIC_URL_MODE=proxy,PUBSUB_TOPIC_EVENTS=${_PUBSUB_EVENTS},PUBSUB_TOPIC_SCHEDULER=${_PUBSUB_SCHEDULER},VERTEX_AI_LOCATION=${_VERTEX_LOCATION},VERTEX_AI_MODEL=${_VERTEX_MODEL},CLOUD_RUN_SECRETS_MOUNTED=true
+      - --update-secrets=JWT_SECRET=${_JWT_SECRET_NAME}:latest
+
+  # 5. Deploy Cloud Functions Gen2 workers (scheduled reminders + domain event audit)
+  - id: deploy-cloud-functions
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [ "${_DEPLOY_FUNCTIONS}" != "true" ]; then
+          echo "Skipping Cloud Functions deployment (_DEPLOY_FUNCTIONS=${_DEPLOY_FUNCTIONS})."
+          exit 0
+        fi
+        gcloud functions deploy ${_CLOUD_RUN_SERVICE}-scheduled-worker \
+          --gen2 \
+          --runtime=nodejs22 \
+          --region=${_REGION} \
+          --source=functions/event-worker \
+          --entry-point=processScheduledJobs \
+          --trigger-topic=${_PUBSUB_SCHEDULER} \
+          --service-account=${_FN_SA_NAME}@$PROJECT_ID.iam.gserviceaccount.com \
+          --set-env-vars=GOOGLE_CLOUD_PROJECT=$PROJECT_ID,REMINDER_WINDOW_HOURS=24
+
+        gcloud functions deploy ${_CLOUD_RUN_SERVICE}-domain-worker \
+          --gen2 \
+          --runtime=nodejs22 \
+          --region=${_REGION} \
+          --source=functions/event-worker \
+          --entry-point=processDomainEvent \
+          --trigger-topic=${_PUBSUB_EVENTS} \
+          --service-account=${_FN_SA_NAME}@$PROJECT_ID.iam.gserviceaccount.com \
+          --set-env-vars=GOOGLE_CLOUD_PROJECT=$PROJECT_ID
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:$BUILD_ID
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPOSITORY}/${_IMAGE_NAME}:latest

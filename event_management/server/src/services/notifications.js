@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
-import { prisma } from '../db.js';
+import { db } from '../db/index.js';
+import { commitBatchedWrites, getMapByIds } from '../db/helpers.js';
 
 let transporter;
 
@@ -19,20 +20,29 @@ function getTransporter() {
 }
 
 export async function notifyUsers(userIds, { title, message, type = 'GENERAL', emailSubject = title }) {
-  const uniqueIds = [...new Set(userIds)];
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
   if (!uniqueIds.length) return;
 
-  await prisma.notification.createMany({
-    data: uniqueIds.map((userId) => ({ userId, title, message, type })),
-  });
+  const now = new Date();
+  await commitBatchedWrites(
+    uniqueIds.map((userId) => (batch) => {
+      const ref = db.collection('notifications').doc();
+      batch.set(ref, {
+        userId,
+        title,
+        message,
+        type,
+        isRead: false,
+        createdAt: now,
+      });
+    }),
+  );
 
   const mailer = getTransporter();
   if (!mailer) return;
 
-  const recipients = await prisma.user.findMany({
-    where: { id: { in: uniqueIds }, isActive: true },
-    select: { email: true, name: true },
-  });
+  const usersMap = await getMapByIds('users', uniqueIds);
+  const recipients = [...usersMap.values()].filter((user) => user.isActive && user.email);
 
   const results = await Promise.allSettled(recipients.map((recipient) => mailer.sendMail({
     from: process.env.SMTP_FROM,
@@ -48,9 +58,11 @@ export async function notifyUsers(userIds, { title, message, type = 'GENERAL', e
 }
 
 export async function notifyEventParticipants(eventId, notification) {
-  const registrations = await prisma.registration.findMany({
-    where: { eventId, registrationStatus: 'ACTIVE' },
-    select: { studentId: true },
-  });
-  await notifyUsers(registrations.map(({ studentId }) => studentId), notification);
+  const snapshot = await db.collection('registrations')
+    .where('eventId', '==', eventId)
+    .where('registrationStatus', '==', 'ACTIVE')
+    .get();
+
+  const studentIds = snapshot.docs.map((doc) => doc.data().studentId);
+  await notifyUsers(studentIds, notification);
 }

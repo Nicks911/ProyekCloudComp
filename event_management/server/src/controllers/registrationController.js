@@ -1,135 +1,230 @@
-import { prisma } from '../db.js';
+import { db, incrementValue } from '../db/index.js';
+import { docToObject, getMapByIds, toDate, toIso } from '../db/helpers.js';
+import { EventModel } from '../models/EventModel.js';
 import { notifyUsers } from '../services/notifications.js';
+import { publishDomainEvent } from '../services/pubsub.js';
 import { getStripe } from '../services/stripe.js';
 import { httpError } from '../utils/httpError.js';
 import { assertRegistrationAllowed } from '../utils/registrationRules.js';
 
-const registrationInclude = {
-  event: {
-    include: {
-      category: true,
-      organizer: { select: { id: true, name: true } },
-    },
-  },
-  payment: true,
-  attendance: true,
-  feedback: true,
-};
+function registrationDocId(eventId, studentId) {
+  return `${eventId}_${studentId}`;
+}
+
+function formatRegistration(raw, { event = null, student = null, payment = null, attendance = null, feedback = null } = {}) {
+  return {
+    id: raw.id,
+    eventId: raw.eventId,
+    studentId: raw.studentId,
+    registrationStatus: raw.registrationStatus,
+    paymentStatus: raw.paymentStatus,
+    registeredAt: toIso(raw.registeredAt),
+    cancelledAt: toIso(raw.cancelledAt),
+    ...(event !== undefined ? { event } : {}),
+    ...(student !== undefined ? { student } : {}),
+    payment: payment
+      ? {
+          id: payment.id,
+          registrationId: payment.registrationId,
+          amount: Number(payment.amount),
+          currency: payment.currency,
+          provider: payment.provider,
+          transactionId: payment.transactionId ?? null,
+          checkoutSessionId: payment.checkoutSessionId ?? null,
+          status: payment.status,
+          paidAt: toIso(payment.paidAt),
+        }
+      : null,
+    attendance: attendance
+      ? {
+          id: attendance.id,
+          eventId: attendance.eventId,
+          studentId: attendance.studentId,
+          checkedInAt: toIso(attendance.checkedInAt),
+          checkedInBy: attendance.checkedInBy ?? null,
+          checkInMethod: attendance.checkInMethod,
+        }
+      : null,
+    ...(feedback !== undefined
+      ? {
+          feedback: feedback
+            ? {
+                id: feedback.id,
+                rating: feedback.rating,
+                comment: feedback.comment ?? null,
+                createdAt: toIso(feedback.createdAt),
+              }
+            : null,
+        }
+      : {}),
+  };
+}
 
 export async function registerForEvent(request, response, next) {
   try {
-    const registration = await prisma.$transaction(async (transaction) => {
-      const event = await transaction.event.findUnique({
-        where: { id: request.params.id },
-        select: {
-          id: true,
-          title: true,
-          organizerId: true,
-          status: true,
-          price: true,
-          capacity: true,
-          registrationDeadline: true,
-          _count: { select: { registrations: { where: { registrationStatus: 'ACTIVE' } } } },
-        },
-      });
-      if (!event) throw httpError(404, 'Event not found');
+    const eventId = request.params.id;
+    const studentId = request.user.id;
+    const regId = registrationDocId(eventId, studentId);
 
-      const existing = await transaction.registration.findUnique({
-        where: { eventId_studentId: { eventId: event.id, studentId: request.user.id } },
-      });
+    const regRecord = await db.runTransaction(async (transaction) => {
+      const eventRef = db.collection('events').doc(eventId);
+      const regRef = db.collection('registrations').doc(regId);
+
+      const [eventSnap, existingSnap] = await Promise.all([
+        transaction.get(eventRef),
+        transaction.get(regRef),
+      ]);
+      if (!eventSnap.exists) throw httpError(404, 'Event not found');
+
+      const rawEvent = eventSnap.data();
+      const existing = docToObject(existingSnap);
       assertRegistrationAllowed({
-        ...event,
-        activeRegistrationCount: event._count.registrations,
+        ...rawEvent,
+        registrationDeadline: toDate(rawEvent.registrationDeadline),
+        activeRegistrationCount: Number(rawEvent.activeRegistrationsCount ?? 0),
       }, existing);
 
-      const paymentStatus = Number(event.price) > 0 ? 'PENDING' : 'NOT_REQUIRED';
-      const data = {
+      const paymentStatus = Number(rawEvent.price) > 0 ? 'PENDING' : 'NOT_REQUIRED';
+      const now = new Date();
+      const nextRegistration = {
+        eventId,
+        studentId,
         registrationStatus: 'ACTIVE',
         paymentStatus,
-        registeredAt: new Date(),
+        registeredAt: now,
         cancelledAt: null,
       };
-      return existing
-        ? transaction.registration.update({
-          where: { id: existing.id },
-          data,
-          include: registrationInclude,
-        })
-        : transaction.registration.create({
-          data: { ...data, eventId: event.id, studentId: request.user.id },
-          include: registrationInclude,
-        });
-    }, { isolationLevel: 'Serializable' });
 
-    await notifyUsers([request.user.id], {
+      if (existing) {
+        transaction.update(regRef, nextRegistration);
+      } else {
+        transaction.create(regRef, nextRegistration);
+      }
+      transaction.update(eventRef, {
+        activeRegistrationsCount: incrementValue(1),
+        updatedAt: now,
+      });
+
+      return { id: regId, ...nextRegistration };
+    });
+
+    const [event, paymentSnap, attendanceSnap, feedbackSnap] = await Promise.all([
+      EventModel.findById(eventId),
+      db.collection('payments').doc(regId).get(),
+      db.collection('attendances').doc(regId).get(),
+      db.collection('feedback').doc(regId).get(),
+    ]);
+
+    await notifyUsers([studentId], {
       title: 'Registration received',
-      message: `Your registration for ${registration.event.title} is ${registration.paymentStatus === 'PENDING' ? 'waiting for payment' : 'confirmed'}.`,
+      message: `Your registration for ${event.title} is ${regRecord.paymentStatus === 'PENDING' ? 'waiting for payment' : 'confirmed'}.`,
       type: 'REGISTRATION',
     });
-    response.status(201).json({ data: registration });
+    await publishDomainEvent('registration.created', {
+      registrationId: regId,
+      eventId,
+      studentId,
+      paymentStatus: regRecord.paymentStatus,
+    });
+
+    response.status(201).json({
+      data: formatRegistration(regRecord, {
+        event,
+        payment: docToObject(paymentSnap),
+        attendance: docToObject(attendanceSnap),
+        feedback: docToObject(feedbackSnap),
+      }),
+    });
   } catch (error) {
-    if (error.code === 'P2002' || error.code === 'P2034') {
-      response.status(409).json({ error: 'Registration could not be completed. Please refresh and try again.' });
-      return;
-    }
     next(error);
   }
 }
 
 export async function cancelRegistration(request, response, next) {
   try {
-    const registration = await prisma.registration.findUnique({
-      where: {
-        eventId_studentId: { eventId: request.params.id, studentId: request.user.id },
-      },
-      include: {
-        event: { select: { title: true } },
-        payment: true,
-      },
-    });
+    const eventId = request.params.id;
+    const studentId = request.user.id;
+    const regId = registrationDocId(eventId, studentId);
+
+    const [regSnap, eventSnap, paymentSnap] = await Promise.all([
+      db.collection('registrations').doc(regId).get(),
+      db.collection('events').doc(eventId).get(),
+      db.collection('payments').doc(regId).get(),
+    ]);
+    const registration = docToObject(regSnap);
     if (!registration || registration.registrationStatus !== 'ACTIVE') {
       response.status(404).json({ error: 'Active registration not found' });
       return;
     }
-    let paymentToRefund = null;
+
+    const payment = docToObject(paymentSnap);
+    let paymentToRefund = false;
     if (registration.paymentStatus === 'PAID') {
-      if (registration.payment?.provider !== 'STRIPE' || !registration.payment.transactionId) {
+      if (payment?.provider !== 'STRIPE' || !payment.transactionId) {
         response.status(409).json({ error: 'A refund must be completed before cancelling this registration' });
         return;
       }
       const refund = await getStripe().refunds.create(
-        { payment_intent: registration.payment.transactionId },
-        { idempotencyKey: `registration-refund-${registration.id}-${registration.payment.transactionId}` },
+        { payment_intent: payment.transactionId },
+        { idempotencyKey: `registration-refund-${registration.id}-${payment.transactionId}` },
       );
       if (refund.status !== 'succeeded') {
         response.status(409).json({ error: 'The payment provider has not completed the refund' });
         return;
       }
-      paymentToRefund = registration.payment.id;
+      paymentToRefund = true;
     }
 
-    const updated = await prisma.$transaction(async (transaction) => {
+    const now = new Date();
+    const updated = await db.runTransaction(async (transaction) => {
+      const regRef = db.collection('registrations').doc(regId);
+      const eventRef = db.collection('events').doc(eventId);
+      const paymentRef = db.collection('payments').doc(regId);
+
+      const [latestRegSnap, latestEventSnap] = await Promise.all([
+        transaction.get(regRef),
+        transaction.get(eventRef),
+      ]);
+      const latestReg = docToObject(latestRegSnap);
+      if (!latestReg || latestReg.registrationStatus !== 'ACTIVE') {
+        throw httpError(404, 'Active registration not found');
+      }
+
       if (paymentToRefund) {
-        await transaction.payment.update({
-          where: { id: paymentToRefund },
-          data: { status: 'REFUNDED' },
+        transaction.update(paymentRef, { status: 'REFUNDED' });
+      }
+      const nextReg = {
+        registrationStatus: 'CANCELLED',
+        paymentStatus: paymentToRefund ? 'REFUNDED' : latestReg.paymentStatus,
+        cancelledAt: now,
+      };
+      transaction.update(regRef, nextReg);
+
+      if (latestEventSnap.exists) {
+        const currentCount = Number(latestEventSnap.data().activeRegistrationsCount ?? 0);
+        transaction.update(eventRef, {
+          activeRegistrationsCount: Math.max(0, currentCount - 1),
+          updatedAt: now,
         });
       }
-      return transaction.registration.update({
-        where: { id: registration.id },
-        data: {
-          registrationStatus: 'CANCELLED',
-          paymentStatus: paymentToRefund ? 'REFUNDED' : registration.paymentStatus,
-          cancelledAt: new Date(),
-        },
-      });
+
+      return { ...latestReg, ...nextReg };
     });
-    await notifyUsers([request.user.id], {
+
+    const eventTitle = eventSnap.exists ? eventSnap.data().title : 'this event';
+    await notifyUsers([studentId], {
       title: 'Registration cancelled',
-      message: `Your registration for ${registration.event.title} has been cancelled.`,
+      message: `Your registration for ${eventTitle} has been cancelled.`,
       type: 'REGISTRATION',
     });
-    response.json({ data: updated });
+    await publishDomainEvent('registration.cancelled', {
+      registrationId: regId,
+      eventId,
+      studentId,
+      refunded: paymentToRefund,
+    });
+
+    response.json({ data: formatRegistration(updated) });
   } catch (error) {
     next(error);
   }
@@ -137,12 +232,37 @@ export async function cancelRegistration(request, response, next) {
 
 export async function listMyRegistrations(request, response, next) {
   try {
-    const registrations = await prisma.registration.findMany({
-      where: { studentId: request.user.id },
-      include: registrationInclude,
-      orderBy: { registeredAt: 'desc' },
-    });
-    response.json({ data: registrations });
+    const snapshot = await db.collection('registrations')
+      .where('studentId', '==', request.user.id)
+      .orderBy('registeredAt', 'desc')
+      .get();
+
+    const registrations = snapshot.docs.map(docToObject);
+    if (!registrations.length) {
+      response.json({ data: [] });
+      return;
+    }
+
+    const regIds = registrations.map((item) => item.id);
+    const eventIds = registrations.map((item) => item.eventId);
+
+    const [rawEventMap, paymentMap, attendanceMap, feedbackMap] = await Promise.all([
+      getMapByIds('events', eventIds),
+      getMapByIds('payments', regIds),
+      getMapByIds('attendances', regIds),
+      getMapByIds('feedback', regIds),
+    ]);
+
+    const hydratedEvents = await EventModel.hydrateMany([...rawEventMap.values()]);
+    const eventMap = new Map(hydratedEvents.map((item) => [item.id, item]));
+
+    const data = registrations.map((item) => formatRegistration(item, {
+      event: eventMap.get(item.eventId) || null,
+      payment: paymentMap.get(item.id) || null,
+      attendance: attendanceMap.get(item.id) || null,
+      feedback: feedbackMap.get(item.id) || null,
+    }));
+    response.json({ data });
   } catch (error) {
     next(error);
   }
@@ -150,10 +270,7 @@ export async function listMyRegistrations(request, response, next) {
 
 export async function listEventRegistrations(request, response, next) {
   try {
-    const event = await prisma.event.findUnique({
-      where: { id: request.params.id },
-      select: { id: true, organizerId: true },
-    });
+    const event = await EventModel.findById(request.params.id);
     if (!event) {
       response.status(404).json({ error: 'Event not found' });
       return;
@@ -163,16 +280,37 @@ export async function listEventRegistrations(request, response, next) {
       return;
     }
 
-    const registrations = await prisma.registration.findMany({
-      where: { eventId: event.id, registrationStatus: 'ACTIVE' },
-      include: {
-        student: { select: { id: true, name: true, email: true, studentId: true } },
-        payment: true,
-        attendance: true,
-      },
-      orderBy: { registeredAt: 'asc' },
+    const snapshot = await db.collection('registrations')
+      .where('eventId', '==', event.id)
+      .where('registrationStatus', '==', 'ACTIVE')
+      .orderBy('registeredAt', 'asc')
+      .get();
+
+    const registrations = snapshot.docs.map(docToObject);
+    if (!registrations.length) {
+      response.json({ data: [] });
+      return;
+    }
+
+    const regIds = registrations.map((item) => item.id);
+    const studentIds = registrations.map((item) => item.studentId);
+    const [studentMap, paymentMap, attendanceMap] = await Promise.all([
+      getMapByIds('users', studentIds),
+      getMapByIds('payments', regIds),
+      getMapByIds('attendances', regIds),
+    ]);
+
+    const data = registrations.map((item) => {
+      const student = studentMap.get(item.studentId);
+      return formatRegistration(item, {
+        student: student
+          ? { id: student.id, name: student.name, email: student.email, studentId: student.studentId ?? null }
+          : null,
+        payment: paymentMap.get(item.id) || null,
+        attendance: attendanceMap.get(item.id) || null,
+      });
     });
-    response.json({ data: registrations });
+    response.json({ data });
   } catch (error) {
     next(error);
   }

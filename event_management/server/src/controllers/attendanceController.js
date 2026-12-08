@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import QRCode from 'qrcode';
-import { prisma } from '../db.js';
+import { db } from '../db/index.js';
+import { docToObject, getMapByIds, isAlreadyExistsError, toDate, toIso } from '../db/helpers.js';
 import { getJwtSecret } from '../middleware/auth.js';
 import { notifyUsers } from '../services/notifications.js';
 import { httpError } from '../utils/httpError.js';
@@ -12,13 +13,15 @@ function canManageEvent(user, organizerId) {
 
 export async function createAttendanceToken(request, response, next) {
   try {
-    const registration = await prisma.registration.findUnique({
-      where: {
-        eventId_studentId: { eventId: request.params.id, studentId: request.user.id },
-      },
-      include: { event: true },
-    });
-    if (!registration || registration.registrationStatus !== 'ACTIVE') {
+    const regId = `${request.params.id}_${request.user.id}`;
+    const [regSnap, eventSnap] = await Promise.all([
+      db.collection('registrations').doc(regId).get(),
+      db.collection('events').doc(request.params.id).get(),
+    ]);
+    const registration = docToObject(regSnap);
+    const event = docToObject(eventSnap);
+
+    if (!registration || !event || registration.registrationStatus !== 'ACTIVE') {
       response.status(403).json({ error: 'An active registration is required to check in' });
       return;
     }
@@ -28,7 +31,9 @@ export async function createAttendanceToken(request, response, next) {
     }
 
     const now = Date.now();
-    if (now < registration.event.startDate.getTime() || now > registration.event.endDate.getTime()) {
+    const startMs = toDate(event.startDate).getTime();
+    const endMs = toDate(event.endDate).getTime();
+    if (now < startMs || now > endMs) {
       response.status(409).json({ error: 'Attendance check-in is only available during the event' });
       return;
     }
@@ -73,15 +78,19 @@ export async function checkIn(request, response, next) {
       return;
     }
 
-    const registration = await prisma.registration.findUnique({
-      where: { id: payload.registrationId },
-      include: { event: { select: { id: true, organizerId: true, startDate: true, endDate: true } } },
-    });
-    if (!registration || registration.studentId !== payload.sub || registration.eventId !== request.params.id) {
+    const [regSnap, eventSnap, studentSnap] = await Promise.all([
+      db.collection('registrations').doc(payload.registrationId).get(),
+      db.collection('events').doc(request.params.id).get(),
+      db.collection('users').doc(payload.sub).get(),
+    ]);
+    const registration = docToObject(regSnap);
+    const event = docToObject(eventSnap);
+
+    if (!registration || !event || registration.studentId !== payload.sub || registration.eventId !== request.params.id) {
       response.status(400).json({ error: 'Attendance QR code is not associated with a valid registration' });
       return;
     }
-    if (!canManageEvent(request.user, registration.event.organizerId)) {
+    if (!canManageEvent(request.user, event.organizerId)) {
       response.status(403).json({ error: 'You can only check in participants for your own events' });
       return;
     }
@@ -89,31 +98,42 @@ export async function checkIn(request, response, next) {
       response.status(409).json({ error: 'Registration is not eligible for check-in' });
       return;
     }
+
     const now = new Date();
-    if (now < registration.event.startDate || now > registration.event.endDate) {
+    if (now < toDate(event.startDate) || now > toDate(event.endDate)) {
       response.status(409).json({ error: 'Attendance check-in is only available during the event' });
       return;
     }
 
-    const attendance = await prisma.attendance.create({
-      data: {
-        eventId: registration.eventId,
-        studentId: registration.studentId,
-        checkedInBy: request.user.id,
-        checkInMethod: 'QR_CODE',
-      },
-      include: {
-        student: { select: { id: true, name: true, studentId: true } },
-      },
-    });
+    const attendanceId = `${registration.eventId}_${registration.studentId}`;
+    const attendanceRecord = {
+      eventId: registration.eventId,
+      studentId: registration.studentId,
+      checkedInAt: now,
+      checkedInBy: request.user.id,
+      checkInMethod: 'QR_CODE',
+    };
+    await db.collection('attendances').doc(attendanceId).create(attendanceRecord);
+
     await notifyUsers([registration.studentId], {
       title: 'Attendance recorded',
       message: 'Your attendance for this event has been recorded.',
       type: 'ATTENDANCE',
     });
-    response.status(201).json({ data: attendance });
+
+    const student = docToObject(studentSnap);
+    response.status(201).json({
+      data: {
+        id: attendanceId,
+        ...attendanceRecord,
+        checkedInAt: toIso(now),
+        student: student
+          ? { id: student.id, name: student.name, studentId: student.studentId ?? null }
+          : { id: registration.studentId, name: 'Student', studentId: null },
+      },
+    });
   } catch (error) {
-    if (error.code === 'P2002') {
+    if (isAlreadyExistsError(error)) {
       response.status(409).json({ error: 'This participant has already checked in' });
       return;
     }
@@ -122,10 +142,8 @@ export async function checkIn(request, response, next) {
 }
 
 async function getEventAttendance(request) {
-  const event = await prisma.event.findUnique({
-    where: { id: request.params.id },
-    select: { id: true, organizerId: true, title: true },
-  });
+  const eventSnap = await db.collection('events').doc(request.params.id).get();
+  const event = docToObject(eventSnap);
   if (!event) throw httpError(404, 'Event not found');
   if (!canManageEvent(request.user, event.organizerId)) {
     throw httpError(403, 'You can only view attendance for your own events');
@@ -136,12 +154,25 @@ async function getEventAttendance(request) {
 export async function listAttendance(request, response, next) {
   try {
     const event = await getEventAttendance(request);
-    const attendance = await prisma.attendance.findMany({
-      where: { eventId: event.id },
-      include: { student: { select: { id: true, name: true, email: true, studentId: true } } },
-      orderBy: { checkedInAt: 'asc' },
+    const snapshot = await db.collection('attendances')
+      .where('eventId', '==', event.id)
+      .orderBy('checkedInAt', 'asc')
+      .get();
+    const records = snapshot.docs.map(docToObject);
+    const studentMap = await getMapByIds('users', records.map((item) => item.studentId));
+
+    response.json({
+      data: records.map((item) => {
+        const student = studentMap.get(item.studentId);
+        return {
+          ...item,
+          checkedInAt: toIso(item.checkedInAt),
+          student: student
+            ? { id: student.id, name: student.name, email: student.email, studentId: student.studentId ?? null }
+            : { id: item.studentId, name: 'Student', email: '', studentId: null },
+        };
+      }),
     });
-    response.json({ data: attendance });
   } catch (error) {
     next(error);
   }
@@ -156,19 +187,24 @@ function csvCell(value) {
 export async function exportAttendance(request, response, next) {
   try {
     const event = await getEventAttendance(request);
-    const attendance = await prisma.attendance.findMany({
-      where: { eventId: event.id },
-      include: { student: { select: { name: true, email: true, studentId: true } } },
-      orderBy: { checkedInAt: 'asc' },
-    });
+    const snapshot = await db.collection('attendances')
+      .where('eventId', '==', event.id)
+      .orderBy('checkedInAt', 'asc')
+      .get();
+    const records = snapshot.docs.map(docToObject);
+    const studentMap = await getMapByIds('users', records.map((item) => item.studentId));
+
     const rows = [
       ['Name', 'Email', 'Student ID', 'Checked in at'],
-      ...attendance.map(({ student, checkedInAt }) => [
-        student.name,
-        student.email,
-        student.studentId || '',
-        checkedInAt.toISOString(),
-      ]),
+      ...records.map((item) => {
+        const student = studentMap.get(item.studentId) || {};
+        return [
+          student.name || '',
+          student.email || '',
+          student.studentId || '',
+          toIso(item.checkedInAt) || '',
+        ];
+      }),
     ];
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', `attachment; filename="attendance-${event.id}.csv"`);

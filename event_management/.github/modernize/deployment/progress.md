@@ -184,7 +184,15 @@
 - ⬜ Cloud Run deployment
 - ⬜ Deployed API health check
 - ⬜ Deployed frontend smoke test
-- ⬜ End-to-end event registration flow
+- ✅ End-to-end event registration flow (verified against Firestore in-memory store)
+
+#### 2026-12-08
+
+- Migrated the entire backend data layer from Prisma/PostgreSQL to **Cloud Firestore** (`@google-cloud/firestore`) with transactional concurrency control, composite index definitions (`firestore.indexes.json`), and deny-all client rules (`firestore.rules`).
+- Added **Google Cloud Storage** event poster upload/streaming/cleanup (`services/storage.js`), **Secret Manager** runtime loading (`config/gcpSecrets.js`), **Pub/Sub** domain event & scheduler job publishing (`services/pubsub.js`), and **Gemini on Vertex AI** (`@google/genai`, `gemini-4-hydrogen`) event description generation (`services/vertexAi.js` + `OrganizerPage.jsx` UI).
+- Added **Cloud Functions Gen2** workers (`functions/event-worker/`) for hourly **Cloud Scheduler** event completion and 24-hour reminders plus Pub/Sub audit logging.
+- Added multi-stage non-root `Dockerfile`, `cloudbuild.yaml`, `.github/workflows/ci.yml`, updated `.github/workflows/terraform.yml`, and full **Terraform IaC** (`infra/terraform/`) including optional **Custom VPC** and **Cloud Armor WAF**.
+- Verified all 17 server/integration tests, 3 Cloud Function worker tests, ESLint checks, and Vite production build.
 
 ## Session update format
 

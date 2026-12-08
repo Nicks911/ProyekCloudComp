@@ -5,6 +5,7 @@ import {
   listUsers,
   reviewOrganizer,
   setUserStatus,
+  triggerReminderJob,
 } from '../controllers/adminController.js';
 import { listPendingEvents, reviewEvent } from '../controllers/eventController.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
@@ -18,5 +19,6 @@ adminRoutes.patch('/users/:id/status', setUserStatus);
 adminRoutes.get('/organizers/pending', listOrganizerApplications);
 adminRoutes.patch('/organizers/:id/:decision', reviewOrganizer);
 adminRoutes.get('/analytics', adminAnalytics);
+adminRoutes.post('/jobs/reminders', triggerReminderJob);
 
 export default adminRoutes;

@@ -15,27 +15,89 @@ import paymentRoutes from './routes/paymentRoutes.js';
 import { stripeWebhook } from './controllers/paymentController.js';
 import certificateRoutes from './routes/certificateRoutes.js';
 import feedbackRoutes from './routes/feedbackRoutes.js';
-import { uploadDirectory } from './middleware/upload.js';
+import { getSecretManagerStatus } from './config/gcpSecrets.js';
+import { checkDbReady, getDbMode } from './db/index.js';
+import { isAlreadyExistsError, isNotFoundError } from './db/helpers.js';
+import { getPubSubMode } from './services/pubsub.js';
+import { ensureLocalUploadDir, getStorageMode, streamPosterFromGcs, uploadDirectory } from './services/storage.js';
+import { getAiMode } from './services/vertexAi.js';
 
 const app = express();
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const clientDistDirectory = process.env.STATIC_DIR || path.resolve(currentDirectory, '../../dist');
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.set('trust proxy', 1);
+
+app.use((_request, response, next) => {
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('X-Frame-Options', 'DENY');
+  response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  },
   credentials: true,
 }));
+
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
-app.use('/uploads', express.static(uploadDirectory, {
-  setHeaders(response) {
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-  },
-}));
+
+if (getStorageMode() === 'local') {
+  ensureLocalUploadDir();
+  app.use('/uploads', express.static(uploadDirectory, {
+    setHeaders(response) {
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  }));
+}
+
+app.get('/api/media/posters/:eventId/:filename', (request, response, next) => {
+  const { eventId, filename } = request.params;
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(eventId) || !/^[a-f0-9-]+\.(jpg|png|webp)$/i.test(filename)) {
+    response.status(400).json({ error: 'Invalid poster path' });
+    return;
+  }
+  streamPosterFromGcs({ eventId, filename }, response, next);
+});
 
 app.get('/api/health', (_request, response) => {
   response.json({ status: 'ok', service: 'campus-events-api' });
+});
+
+app.get('/api/ready', async (_request, response) => {
+  try {
+    await checkDbReady();
+    response.json({
+      status: 'ready',
+      service: 'campus-events-api',
+      integrations: {
+        database: getDbMode(),
+        storage: getStorageMode(),
+        ai: getAiMode(),
+        pubsub: getPubSubMode(),
+        secrets: getSecretManagerStatus().mode,
+      },
+    });
+  } catch (error) {
+    console.error('Readiness check failed:', error);
+    response.status(503).json({
+      status: 'not_ready',
+      service: 'campus-events-api',
+      error: 'Database connectivity check failed',
+    });
+  }
 });
 
 app.use('/api/events', eventRoutes);
@@ -51,16 +113,18 @@ app.use('/api', feedbackRoutes);
 
 app.use((error, _request, response, _next) => {
   void _next;
-  console.error(error);
   const isMulterLimit = error.code?.startsWith('LIMIT_');
   const status = error.status
-    || (error.code === 'P2025' ? 404 : error.code === 'P2002' ? 409 : null)
+    || (isNotFoundError(error) ? 404 : isAlreadyExistsError(error) ? 409 : null)
     || (error.code === 'LIMIT_FILE_SIZE' ? 413 : isMulterLimit ? 400 : 500);
+  if (status >= 500) {
+    console.error(error);
+  }
   const message = (error.status && error.status < 500) || isMulterLimit
     ? error.message
-    : error.code === 'P2025'
+    : isNotFoundError(error)
       ? 'Requested record not found'
-      : error.code === 'P2002'
+      : isAlreadyExistsError(error)
         ? 'A record with the same unique value already exists'
         : 'Internal server error';
   response.status(status).json({

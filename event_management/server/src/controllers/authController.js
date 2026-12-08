@@ -1,11 +1,13 @@
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
+import { db } from '../db/index.js';
+import { docToObject, toIso } from '../db/helpers.js';
 import { UserModel } from '../models/UserModel.js';
-import { prisma } from '../db.js';
 import { clearAuthCookie, createAuthToken, setAuthCookie } from '../middleware/auth.js';
+import { publishDomainEvent } from '../services/pubsub.js';
 
 const credentialsSchema = z.object({
-  email: z.string().email().transform((value) => value.toLowerCase()),
+  email: z.string().email().transform((value) => value.trim().toLowerCase()),
   password: z.string().min(8),
 });
 
@@ -20,8 +22,8 @@ function publicUser(user) {
     name: user.name,
     email: user.email,
     role: user.role,
-    studentId: user.studentId,
-    profileImage: user.profileImage,
+    studentId: user.studentId ?? null,
+    profileImage: user.profileImage ?? null,
   };
 }
 
@@ -43,6 +45,7 @@ export async function register(request, response, next) {
       studentId: input.studentId,
     });
     setAuthCookie(response, createAuthToken(user));
+    await publishDomainEvent('user.registered', { userId: user.id, role: user.role });
     response.status(201).json({ data: publicUser(user) });
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -57,7 +60,7 @@ export async function login(request, response, next) {
   try {
     const input = credentialsSchema.parse(request.body);
     const user = await UserModel.findByEmail(input.email);
-    const passwordMatches = user && user.isActive
+    const passwordMatches = user && user.isActive !== false
       ? await bcrypt.compare(input.password, user.passwordHash)
       : false;
     if (!passwordMatches) {
@@ -93,29 +96,39 @@ const organizerApplicationSchema = z.object({
 export async function applyAsOrganizer(request, response, next) {
   try {
     const input = organizerApplicationSchema.parse(request.body);
-    const existing = await prisma.organizerProfile.findUnique({
-      where: { userId: request.user.id },
-    });
+    const profileRef = db.collection('organizerProfiles').doc(request.user.id);
+    const existingSnap = await profileRef.get();
+    const existing = docToObject(existingSnap);
     if (existing?.approvalStatus === 'APPROVED') {
       response.status(409).json({ error: 'Your organizer account is already approved' });
       return;
     }
 
-    const profile = await prisma.organizerProfile.upsert({
-      where: { userId: request.user.id },
-      create: {
-        userId: request.user.id,
-        organizationName: input.organizationName,
-        description: input.description,
-        approvalStatus: 'PENDING',
-      },
-      update: {
-        organizationName: input.organizationName,
-        description: input.description,
-        approvalStatus: 'PENDING',
+    const now = new Date();
+    const profileData = {
+      userId: request.user.id,
+      organizationName: input.organizationName,
+      description: input.description,
+      logo: existing?.logo ?? null,
+      approvalStatus: 'PENDING',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    await profileRef.set(profileData);
+    await publishDomainEvent('organizer.applied', {
+      userId: request.user.id,
+      organizationName: input.organizationName,
+    });
+
+    response.status(201).json({
+      data: {
+        id: request.user.id,
+        ...profileData,
+        createdAt: toIso(profileData.createdAt),
+        updatedAt: toIso(profileData.updatedAt),
       },
     });
-    response.status(201).json({ data: profile });
   } catch (error) {
     if (error instanceof z.ZodError) {
       response.status(400).json({ error: 'Invalid organizer application', details: error.flatten().fieldErrors });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { prisma } from '../db.js';
+import { db } from '../db/index.js';
+import { docToObject, isAlreadyExistsError, toDate, toIso } from '../db/helpers.js';
 
 const feedbackSchema = z.object({
   rating: z.coerce.number().int().min(1).max(5),
@@ -9,42 +10,53 @@ const feedbackSchema = z.object({
 export async function submitFeedback(request, response, next) {
   try {
     const input = feedbackSchema.parse(request.body);
-    const event = await prisma.event.findUnique({
-      where: { id: request.params.id },
-      select: { id: true, endDate: true },
-    });
+    const eventId = request.params.id;
+    const studentId = request.user.id;
+    const docId = `${eventId}_${studentId}`;
+
+    const [eventSnap, attendanceSnap] = await Promise.all([
+      db.collection('events').doc(eventId).get(),
+      db.collection('attendances').doc(docId).get(),
+    ]);
+
+    const event = docToObject(eventSnap);
     if (!event) {
       response.status(404).json({ error: 'Event not found' });
       return;
     }
-    if (event.endDate > new Date()) {
+    if (toDate(event.endDate) > new Date()) {
       response.status(409).json({ error: 'Feedback is available after the event ends' });
       return;
     }
-    const attendance = await prisma.attendance.findUnique({
-      where: { eventId_studentId: { eventId: event.id, studentId: request.user.id } },
-    });
-    if (!attendance) {
+    if (!attendanceSnap.exists) {
       response.status(403).json({ error: 'Only attendees can submit feedback' });
       return;
     }
 
-    const feedback = await prisma.feedback.create({
+    const now = new Date();
+    const record = {
+      eventId,
+      studentId,
+      rating: input.rating,
+      comment: input.comment || null,
+      createdAt: now,
+    };
+    await db.collection('feedback').doc(docId).create(record);
+
+    response.status(201).json({
       data: {
-        eventId: event.id,
-        studentId: request.user.id,
-        rating: input.rating,
-        comment: input.comment || null,
+        id: docId,
+        rating: record.rating,
+        comment: record.comment,
+        createdAt: toIso(now),
       },
-      select: { id: true, rating: true, comment: true, createdAt: true },
     });
-    response.status(201).json({ data: feedback });
   } catch (error) {
     if (error instanceof z.ZodError) {
       response.status(400).json({ error: 'Invalid feedback', details: error.flatten().fieldErrors });
       return;
     }
-    if (error.code === 'P2002') {
+    if (isAlreadyExistsError(error)) {
       response.status(409).json({ error: 'You have already submitted feedback for this event' });
       return;
     }
@@ -54,30 +66,36 @@ export async function submitFeedback(request, response, next) {
 
 export async function listEventFeedback(request, response, next) {
   try {
-    const event = await prisma.event.findUnique({
-      where: { id: request.params.id },
-      select: { status: true },
-    });
+    const eventSnap = await db.collection('events').doc(request.params.id).get();
+    const event = docToObject(eventSnap);
     if (!event || event.status !== 'PUBLISHED') {
       response.status(404).json({ error: 'Event not found' });
       return;
     }
-    const [summary, feedback] = await Promise.all([
-      prisma.feedback.aggregate({
-        where: { eventId: request.params.id },
-        _avg: { rating: true },
-        _count: { rating: true },
-      }),
-      prisma.feedback.findMany({
-        where: { eventId: request.params.id },
-        select: { rating: true, comment: true, createdAt: true },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+
+    const snapshot = await db.collection('feedback')
+      .where('eventId', '==', request.params.id)
+      .orderBy('createdAt', 'desc')
+      .get();
+
+    const feedback = snapshot.docs.map((doc) => {
+      const data = doc.data();
+      return {
+        rating: Number(data.rating),
+        comment: data.comment ?? null,
+        createdAt: toIso(data.createdAt),
+      };
+    });
+
+    const count = feedback.length;
+    const averageRating = count
+      ? feedback.reduce((sum, item) => sum + item.rating, 0) / count
+      : null;
+
     response.json({
       data: {
-        averageRating: summary._avg.rating,
-        count: summary._count.rating,
+        averageRating,
+        count,
         feedback,
       },
     });

@@ -8,6 +8,7 @@ export function AdminPage() {
   const [analytics, setAnalytics] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [triggeringJob, setTriggeringJob] = useState(false);
 
   const load = useCallback(async () => {
     const [pendingEvents, pendingOrganizers, allUsers, stats] = await Promise.all([
@@ -68,10 +69,31 @@ export function AdminPage() {
     }
   }
 
+  async function triggerReminders() {
+    setError('');
+    setNotice('');
+    setTriggeringJob(true);
+    try {
+      const result = await apiRequest('/api/admin/jobs/reminders', { method: 'POST' });
+      setNotice(`Pub/Sub reminder job queued (message ${result.messageId}).`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setTriggeringJob(false);
+    }
+  }
+
   return (
     <section className="section page-section">
-      <span className="eyebrow">Campus administration</span>
-      <h1>Platform dashboard.</h1>
+      <div className="section__heading">
+        <div>
+          <span className="eyebrow">Campus administration</span>
+          <h1>Platform dashboard.</h1>
+        </div>
+        <button className="button button--secondary" type="button" onClick={triggerReminders} disabled={triggeringJob}>
+          {triggeringJob ? 'Queuing job...' : 'Run reminder job (Pub/Sub)'}
+        </button>
+      </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       {notice && <p className="form-success" role="status">{notice}</p>}
       {analytics && <div className="stat-grid">

@@ -1,9 +1,4 @@
-import { mkdirSync } from 'node:fs';
-import path from 'node:path';
 import multer from 'multer';
-
-export const uploadDirectory = path.resolve(process.env.UPLOAD_DIR || 'uploads');
-mkdirSync(uploadDirectory, { recursive: true });
 
 const extensionsByMime = new Map([
   ['image/jpeg', '.jpg'],

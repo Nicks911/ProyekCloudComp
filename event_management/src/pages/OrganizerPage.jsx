@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../api.js';
 
@@ -14,6 +14,13 @@ const initialForm = {
   price: '0',
 };
 
+const initialAiOptions = {
+  targetAudience: '',
+  highlights: '',
+  tone: 'engaging',
+  language: 'en',
+};
+
 function toIsoDate(value) {
   return new Date(value).toISOString();
 }
@@ -23,11 +30,15 @@ function formatDate(value) {
 }
 
 export function OrganizerPage() {
+  const fileInputRef = useRef(null);
   const [form, setForm] = useState(initialForm);
+  const [aiOptions, setAiOptions] = useState(initialAiOptions);
   const [events, setEvents] = useState([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [aiError, setAiError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [poster, setPoster] = useState(null);
 
   async function loadEvents() {
@@ -44,6 +55,38 @@ export function OrganizerPage() {
 
   function updateField(event) {
     setForm({ ...form, [event.target.name]: event.target.value });
+  }
+
+  function updateAiField(event) {
+    setAiOptions({ ...aiOptions, [event.target.name]: event.target.value });
+  }
+
+  async function generateDescription() {
+    setAiError('');
+    setNotice('');
+    if (form.title.trim().length < 3) {
+      setAiError('Enter an event title (at least 3 characters) before generating a description.');
+      return;
+    }
+
+    setGenerating(true);
+    try {
+      const result = await apiRequest('/api/events/generate-description', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.title,
+          category: form.category,
+          location: form.location,
+          ...aiOptions,
+        }),
+      });
+      setForm((current) => ({ ...current, description: result.description }));
+      setNotice(`Description generated with Gemini on Vertex AI (${result.model}). Review or edit before saving.`);
+    } catch (requestError) {
+      setAiError(requestError.message);
+    } finally {
+      setGenerating(false);
+    }
   }
 
   async function submit(event) {
@@ -67,7 +110,9 @@ export function OrganizerPage() {
         await apiRequest(`/api/events/${created.id}/poster`, { method: 'POST', body: upload });
       }
       setForm(initialForm);
+      setAiOptions(initialAiOptions);
       setPoster(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setNotice('Event saved as draft.');
       await loadEvents();
     } catch (requestError) {
@@ -109,7 +154,56 @@ export function OrganizerPage() {
         <form className="event-form" onSubmit={submit}>
           <h2>Create event</h2>
           <input name="title" value={form.title} onChange={updateField} placeholder="Event title" required />
-          <textarea name="description" value={form.description} onChange={updateField} placeholder="Describe the event" rows="4" required />
+
+          <div className="ai-panel">
+            <div className="ai-panel__header">
+              <div>
+                <span className="eyebrow">Vertex AI · Gemini</span>
+                <strong>AI description assistant</strong>
+              </div>
+              <button
+                className="button button--secondary"
+                type="button"
+                onClick={generateDescription}
+                disabled={generating}
+              >
+                {generating ? 'Generating...' : 'Generate description'}
+              </button>
+            </div>
+            <div className="form-grid">
+              <input
+                name="targetAudience"
+                value={aiOptions.targetAudience}
+                onChange={updateAiField}
+                placeholder="Target audience (optional)"
+                maxLength="120"
+              />
+              <input
+                name="highlights"
+                value={aiOptions.highlights}
+                onChange={updateAiField}
+                placeholder="Key highlights / speakers (optional)"
+                maxLength="500"
+              />
+              <label>Tone
+                <select name="tone" value={aiOptions.tone} onChange={updateAiField}>
+                  <option value="engaging">Engaging</option>
+                  <option value="professional">Professional</option>
+                  <option value="academic">Academic</option>
+                  <option value="casual">Casual</option>
+                </select>
+              </label>
+              <label>Language
+                <select name="language" value={aiOptions.language} onChange={updateAiField}>
+                  <option value="en">English</option>
+                  <option value="id">Indonesian</option>
+                </select>
+              </label>
+            </div>
+            {aiError && <p className="form-error" role="alert">{aiError}</p>}
+          </div>
+
+          <textarea name="description" value={form.description} onChange={updateField} placeholder="Describe the event" rows="5" required />
           <div className="form-grid">
             <input name="category" value={form.category} onChange={updateField} placeholder="Category" required />
             <input name="location" value={form.location} onChange={updateField} placeholder="Location" required />
@@ -120,7 +214,7 @@ export function OrganizerPage() {
             <label>Price<input name="price" type="number" min="0" step="0.01" value={form.price} onChange={updateField} required /></label>
           </div>
           <label>Poster image (JPEG, PNG, or WebP, up to 5 MB)
-            <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(change) => setPoster(change.target.files?.[0] || null)} />
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(change) => setPoster(change.target.files?.[0] || null)} />
           </label>
           {error && <p className="form-error" role="alert">{error}</p>}
           {notice && <p className="form-success" role="status">{notice}</p>}

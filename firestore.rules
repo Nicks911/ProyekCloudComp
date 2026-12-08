@@ -1,0 +1,352 @@
+rules_version = '2';
+
+// ===============================================================
+// CampusEvents Cloud Firestore Security Rules
+// ===============================================================
+//
+// Security Architecture:
+//   - Direct client SDK access (Firebase Web/Mobile SDKs) is strictly
+//     DISABLED across the entire Firestore database (`allow read, write: if false;`).
+//   - All application reads and writes are performed server-side by the
+//     Cloud Run Express API and Cloud Functions Gen2 using Google Cloud
+//     service account IAM credentials (`@google-cloud/firestore`), which
+//     authenticate via IAM and bypass client-side Security Rules.
+//   - Enforcing deny-all at the Security Rules boundary ensures that:
+//     1. Role-based access control (`STUDENT`, `ORGANIZER`, `ADMIN`) cannot
+//        be bypassed or escalated from browser/mobile clients.
+//     2. Transactional event capacity limits (`activeRegistrationsCount`),
+//        registration deadlines, and duplicate-registration checks cannot be
+//        circumvented.
+//     3. Stripe checkout verification, webhook state transitions, and refund
+//        integrity remain exclusively server-controlled.
+//     4. Private PII and internal operational records (`users`, `userEmails`,
+//        `userStudentIds`, `payments`, `registrations`, `attendances`,
+//        `certificates`, `notifications`, `auditLogs`, `aiGenerations`)
+//        are never exposed to unauthenticated or unauthorized clients.
+//
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following server-managed collections:
+//
+// Collection: users
+// Document ID: {userId} (UUID string)
+// Fields:
+//   - name: string (required, 2..100 chars)
+//   - email: string (required, normalized lowercase email, unique via userEmails)
+//   - passwordHash: string (required, server-only bcrypt hash; NEVER expose to clients)
+//   - role: string (required, 'STUDENT' | 'ORGANIZER' | 'ADMIN')
+//   - studentId: string | null (optional, 1..50 chars, unique via userStudentIds)
+//   - profileImage: string | null (optional, URL/path)
+//   - isActive: bool (required)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: userEmails
+// Document ID: {emailKey} (normalized lowercase email uniqueness lock)
+// Fields:
+//   - userId: string (required, references users/{userId})
+//   - email: string (required, normalized lowercase email)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: userStudentIds
+// Document ID: {studentIdKey} (normalized studentId uniqueness lock)
+// Fields:
+//   - userId: string (required, references users/{userId})
+//   - studentId: string (required)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: organizerProfiles
+// Document ID: {userId} (UUID string, 1:1 per user)
+// Fields:
+//   - userId: string (required, references users/{userId})
+//   - organizationName: string (required, 2..120 chars)
+//   - description: string (optional, <= 1000 chars)
+//   - logo: string | null (optional, URL/path)
+//   - approvalStatus: string (required, 'PENDING' | 'APPROVED' | 'REJECTED')
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: categories
+// Document ID: {categoryId} (normalized category key)
+// Fields:
+//   - name: string (required, unique, 2..80 chars)
+//   - description: string | null (optional)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: events
+// Document ID: {eventId} (UUID string)
+// Fields:
+//   - organizerId: string (required, references users/{userId})
+//   - organizerName: string (required, denormalized organizer display name)
+//   - categoryId: string (required, references categories/{categoryId})
+//   - categoryName: string (required, denormalized category name)
+//   - title: string (required, 3..160 chars)
+//   - description: string (required, 10..5000 chars)
+//   - posterUrl: string | null (optional, <= 2048 chars, URL)
+//   - posterObjectPath: string | null (optional, Cloud Storage object path)
+//   - location: string (required, 2..200 chars)
+//   - startDate: timestamp (required)
+//   - endDate: timestamp (required, > startDate)
+//   - registrationDeadline: timestamp (required, <= startDate)
+//   - capacity: int (required, 1..100000)
+//   - price: number (required, 0..1000000)
+//   - status: string (required, 'DRAFT' | 'PENDING_APPROVAL' | 'PUBLISHED' | 'REJECTED' | 'CANCELLED' | 'COMPLETED')
+//   - reviewNote: string | null (optional)
+//   - activeRegistrationsCount: int (required, >= 0, maintained transactionally)
+//   - reminderSentAt: timestamp | null (optional)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: registrations
+// Document ID: {registrationId} (composite '{eventId}_{studentId}')
+// Fields:
+//   - eventId: string (required, references events/{eventId})
+//   - studentId: string (required, references users/{userId})
+//   - registrationStatus: string (required, 'ACTIVE' | 'CANCELLED')
+//   - paymentStatus: string (required, 'NOT_REQUIRED' | 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED')
+//   - registeredAt: timestamp (required)
+//   - cancelledAt: timestamp | null (optional)
+//
+// Collection: attendances
+// Document ID: {attendanceId} (composite '{eventId}_{studentId}')
+// Fields:
+//   - eventId: string (required, references events/{eventId})
+//   - studentId: string (required, references users/{userId})
+//   - checkedInAt: timestamp (required)
+//   - checkedInBy: string | null (optional, organizer/admin userId)
+//   - checkInMethod: string (required, e.g. 'QR_CODE')
+//
+// Collection: payments
+// Document ID: {paymentId} (matches registrationId '{eventId}_{studentId}')
+// Fields:
+//   - registrationId: string (required, references registrations/{registrationId})
+//   - eventId: string (required, references events/{eventId})
+//   - studentId: string (required, references users/{userId})
+//   - amount: number (required, >= 0)
+//   - currency: string (required, e.g. 'USD')
+//   - provider: string (required, e.g. 'STRIPE')
+//   - status: string (required, 'NOT_REQUIRED' | 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED')
+//   - transactionId: string | null (optional, Stripe payment_intent ID)
+//   - checkoutSessionId: string | null (optional, Stripe checkout session ID)
+//   - paidAt: timestamp | null (optional)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp (required)
+//
+// Collection: certificates
+// Document ID: {certificateId} (composite '{eventId}_{studentId}')
+// Fields:
+//   - eventId: string (required, references events/{eventId})
+//   - studentId: string (required, references users/{userId})
+//   - certificateNumber: string (required, unique)
+//   - issuedAt: timestamp (required, immutable)
+//   - fileUrl: string | null (optional, URL)
+//   - verificationCode: string (required, unique UUID)
+//
+// Collection: notifications
+// Document ID: {notificationId} (auto-generated string)
+// Fields:
+//   - userId: string (required, references users/{userId})
+//   - title: string (required, 2..120 chars)
+//   - message: string (required, 2..2000 chars)
+//   - type: string (required, e.g. 'GENERAL' | 'REGISTRATION' | 'ATTENDANCE' | 'CERTIFICATE' | 'ANNOUNCEMENT' | 'ORGANIZER_REVIEW')
+//   - isRead: bool (required)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: feedback
+// Document ID: {feedbackId} (composite '{eventId}_{studentId}')
+// Fields:
+//   - eventId: string (required, references events/{eventId})
+//   - studentId: string (required, references users/{userId})
+//   - rating: int (required, 1..5)
+//   - comment: string | null (optional, <= 2000 chars)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: auditLogs
+// Document ID: {logId} (auto-generated string, server-only Cloud Run / Cloud Functions Gen2 audit trail)
+// Fields:
+//   - Server-managed operational & security audit event payload (actorId, action, target, metadata, createdAt)
+//
+// Collection: aiGenerations
+// Document ID: {generationId} (auto-generated string, server-only Vertex AI / Gemini generation log)
+// Fields:
+//   - organizerId: string (required, references users/{userId})
+//   - title: string (required, 3..160 chars)
+//   - model: string (required)
+//   - location: string (required)
+//   - tone: string (required, 'engaging' | 'professional' | 'academic' | 'casual')
+//   - language: string (required, 'en' | 'id')
+//   - provider: string (required, 'vertex-ai' | 'vertex-ai-mock')
+//   - createdAt: timestamp (required, immutable)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Identity, Uniqueness Locks, and Organizer Profiles
+    // ---------------------------------------------------------------
+
+    // Users contain private PII (email, studentId) and credential hashes
+    // (passwordHash), plus privileged role and account-status fields.
+    // All access is mediated exclusively by the backend API.
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Server-managed uniqueness index for user email addresses.
+    match /userEmails/{emailKey} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Server-managed uniqueness index for student IDs.
+    match /userStudentIds/{studentIdKey} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Organizer applications and admin approval status must not be
+    // readable across users or self-approved from client SDKs.
+    match /organizerProfiles/{profileId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Event Catalog and Categories
+    // ---------------------------------------------------------------
+
+    // Event categories are curated server-side by administrators/API.
+    match /categories/{categoryId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Events include unpublished drafts, rejected review notes, storage
+    // paths, and server-enforced workflow/pricing/capacity attributes.
+    // Clients read published events and submit mutations via the Express API.
+    match /events/{eventId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Registrations, Attendance, Payments, and Certificates
+    // ---------------------------------------------------------------
+
+    // Registrations enforce transactional capacity, deadlines, duplicate
+    // checks, and payment status server-side.
+    match /registrations/{registrationId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Attendance records are created only after server-side QR JWT
+    // verification and organizer/admin authorization.
+    match /attendances/{attendanceId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Payments store sensitive Stripe session/transaction identifiers
+    // and authoritative payment/refund status updated via webhooks.
+    match /payments/{paymentId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Certificates are issued exclusively by the backend after verified
+    // attendance; public verification is served via a scoped API endpoint.
+    match /certificates/{certificateId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Notifications, Feedback, Audit Logs, and AI Generations
+    // ---------------------------------------------------------------
+
+    // In-app notifications contain private user messages and read state.
+    match /notifications/{notificationId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Event feedback requires verified attendee eligibility and post-event
+    // timing checks enforced by the Express API.
+    match /feedback/{feedbackId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Immutable server-side audit logs must never be exposed or tampered
+    // with by clients.
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // Server-side Vertex AI / Gemini generation records are strictly
+    // internal to Cloud Run and Cloud Functions Gen2.
+    match /aiGenerations/{generationId} {
+      allow read, write: if false;
+
+      match /{subpath=**} {
+        allow read, write: if false;
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Default Deny-All Catch-All
+    // ---------------------------------------------------------------
+
+    // Denies direct client SDK access to any other collection (such as
+    // internal `_health` checks), document, or nested subcollection.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

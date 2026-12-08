@@ -1,0 +1,14 @@
+project_id = "your-gcp-project-id"
+region     = "asia-southeast2"
+firestore_location = "asia-southeast2"
+
+# Networking options
+enable_custom_vpc          = false
+enable_cloud_armor         = false
+restrict_cloud_run_ingress = true
+domain_name                = ""
+
+# GitHub -> Cloud Build trigger (requires GitHub App connection in Cloud Build first)
+enable_github_trigger = false
+github_owner          = "your-github-username"
+github_repo           = "ProyekCloudComp"

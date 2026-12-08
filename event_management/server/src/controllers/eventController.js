@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { unlink, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { fileTypeFromBuffer } from 'file-type';
-import { prisma } from '../db.js';
+import { z } from 'zod';
+import { db } from '../db/index.js';
 import { EventModel } from '../models/EventModel.js';
-import { uploadDirectory } from '../middleware/upload.js';
 import { notifyEventParticipants, notifyUsers } from '../services/notifications.js';
+import { publishDomainEvent } from '../services/pubsub.js';
+import { deletePosterObject, savePoster } from '../services/storage.js';
+import { generateEventDescription } from '../services/vertexAi.js';
 import { eventInputSchema } from '../validators/eventValidator.js';
 
 function serializeEventInput(input) {
@@ -14,7 +14,7 @@ function serializeEventInput(input) {
     startDate: new Date(input.startDate),
     endDate: new Date(input.endDate),
     registrationDeadline: new Date(input.registrationDeadline),
-    price: input.price.toFixed(2),
+    price: Number(input.price),
     posterUrl: input.posterUrl || null,
   };
 }
@@ -24,7 +24,7 @@ function canManageEvent(user, event) {
 }
 
 function validationError(response, error) {
-  if (!(error instanceof Error) || !error.issues) return false;
+  if (!(error instanceof z.ZodError)) return false;
   response.status(400).json({ error: 'Invalid event data', details: error.flatten().fieldErrors });
   return true;
 }
@@ -50,7 +50,6 @@ export async function getEvent(request, response, next) {
   } catch (error) {
     next(error);
   }
-
 }
 
 export async function submitEvent(request, response, next) {
@@ -69,21 +68,18 @@ export async function submitEvent(request, response, next) {
       return;
     }
     if (request.user.role !== 'ADMIN') {
-      const profile = await prisma.organizerProfile.findUnique({
-        where: { userId: request.user.id },
-        select: { approvalStatus: true },
-      });
-      if (profile?.approvalStatus !== 'APPROVED') {
+      const profileSnap = await db.collection('organizerProfiles').doc(request.user.id).get();
+      if (!profileSnap.exists || profileSnap.data().approvalStatus !== 'APPROVED') {
         response.status(403).json({ error: 'Organizer approval is required before submitting events' });
         return;
       }
     }
 
-    const updated = await prisma.event.update({
-      where: { id: event.id },
-      data: { status: 'PENDING_APPROVAL', reviewNote: null },
-      include: EventModel.eventInclude,
+    const updated = await EventModel.update(event.id, {
+      status: 'PENDING_APPROVAL',
+      reviewNote: null,
     });
+    await publishDomainEvent('event.submitted', { eventId: event.id, organizerId: event.organizerId });
     response.json({ data: updated });
   } catch (error) {
     next(error);
@@ -92,11 +88,7 @@ export async function submitEvent(request, response, next) {
 
 export async function listPendingEvents(_request, response, next) {
   try {
-    const events = await prisma.event.findMany({
-      where: { status: 'PENDING_APPROVAL' },
-      include: EventModel.eventInclude,
-      orderBy: { createdAt: 'asc' },
-    });
+    const events = await EventModel.findPending();
     response.json({ data: events });
   } catch (error) {
     next(error);
@@ -121,13 +113,9 @@ export async function reviewEvent(request, response, next) {
 
     const decision = request.params.decision;
     const reviewNote = typeof request.body?.note === 'string' ? request.body.note.trim().slice(0, 1000) : '';
-    const updated = await prisma.event.update({
-      where: { id: event.id },
-      data: {
-        status: decision === 'approve' ? 'PUBLISHED' : 'REJECTED',
-        reviewNote: decision === 'reject' ? reviewNote || 'Event was not approved' : null,
-      },
-      include: EventModel.eventInclude,
+    const updated = await EventModel.update(event.id, {
+      status: decision === 'approve' ? 'PUBLISHED' : 'REJECTED',
+      reviewNote: decision === 'reject' ? reviewNote || 'Event was not approved' : null,
     });
     await notifyUsers([event.organizerId], {
       title: `Event ${decision === 'approve' ? 'approved' : 'rejected'}`,
@@ -135,6 +123,11 @@ export async function reviewEvent(request, response, next) {
         ? `${event.title} is now visible to students.`
         : `${event.title} was not approved: ${updated.reviewNote}`,
       type: 'EVENT_REVIEW',
+    });
+    await publishDomainEvent(decision === 'approve' ? 'event.published' : 'event.rejected', {
+      eventId: event.id,
+      organizerId: event.organizerId,
+      title: event.title,
     });
     response.json({ data: updated });
   } catch (error) {
@@ -164,28 +157,56 @@ export async function setEventPoster(request, response, next) {
       return;
     }
 
-    const filename = `${randomUUID()}${detectedType.ext === 'jpeg' ? '.jpg' : `.${detectedType.ext}`}`;
-    const posterUrl = `/uploads/${filename}`;
-    const filePath = path.join(uploadDirectory, filename);
-    await writeFile(filePath, request.file.buffer, { flag: 'wx' });
+    const rawSnap = await db.collection('events').doc(event.id).get();
+    const previousObjectPath = rawSnap.exists ? rawSnap.data().posterObjectPath : null;
+    const stored = await savePoster({
+      eventId: event.id,
+      buffer: request.file.buffer,
+      mimeType: detectedType.mime,
+      extension: detectedType.ext,
+    });
+
     let updated;
     try {
-      updated = await prisma.event.update({
-        where: { id: event.id },
-        data: {
-          posterUrl,
-          ...(event.status === 'PUBLISHED' && request.user.role !== 'ADMIN'
-            ? { status: 'PENDING_APPROVAL', reviewNote: null }
-            : {}),
-        },
-        include: EventModel.eventInclude,
+      updated = await EventModel.update(event.id, {
+        posterUrl: stored.posterUrl,
+        posterObjectPath: stored.posterObjectPath,
+        ...(event.status === 'PUBLISHED' && request.user.role !== 'ADMIN'
+          ? { status: 'PENDING_APPROVAL', reviewNote: null }
+          : {}),
       });
     } catch (error) {
-      await unlink(filePath);
+      await deletePosterObject(stored.posterObjectPath);
       throw error;
     }
+
+    if (previousObjectPath && previousObjectPath !== stored.posterObjectPath) {
+      await deletePosterObject(previousObjectPath);
+    }
+
+    await publishDomainEvent('poster.uploaded', {
+      eventId: event.id,
+      objectPath: stored.posterObjectPath,
+      storageBackend: stored.storageBackend,
+    });
+
     response.json({ data: updated });
   } catch (error) {
+    next(error);
+  }
+}
+
+export async function generateDescription(request, response, next) {
+  try {
+    const result = await generateEventDescription(request.body, {
+      organizerId: request.user.id,
+    });
+    response.json({ data: result });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      response.status(400).json({ error: 'Invalid AI generation prompt', details: error.flatten().fieldErrors });
+      return;
+    }
     next(error);
   }
 }
@@ -226,9 +247,13 @@ export async function updateEvent(request, response, next) {
     }
 
     const input = eventInputSchema.parse(request.body);
-    const activeRegistrations = await prisma.registration.count({
-      where: { eventId: currentEvent.id, registrationStatus: 'ACTIVE' },
-    });
+    const activeSnap = await db.collection('registrations')
+      .where('eventId', '==', currentEvent.id)
+      .where('registrationStatus', '==', 'ACTIVE')
+      .count()
+      .get();
+    const activeRegistrations = activeSnap.data().count;
+
     if (input.capacity < activeRegistrations) {
       response.status(409).json({ error: 'Capacity cannot be lower than the active registration count' });
       return;
@@ -237,6 +262,7 @@ export async function updateEvent(request, response, next) {
       response.status(409).json({ error: 'Price cannot change while active registrations exist' });
       return;
     }
+
     const event = await EventModel.update(request.params.id, {
       ...serializeEventInput(input),
       ...(currentEvent.status === 'PUBLISHED' && request.user.role !== 'ADMIN'
@@ -271,6 +297,11 @@ export async function cancelEvent(request, response, next) {
       title: 'Event cancelled',
       message: `${event.title} has been cancelled by its organizer.`,
       type: 'EVENT_UPDATE',
+    });
+    await publishDomainEvent('event.cancelled', {
+      eventId: event.id,
+      title: event.title,
+      organizerId: event.organizerId,
     });
     response.json({ data: event });
   } catch (error) {

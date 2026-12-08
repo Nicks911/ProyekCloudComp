@@ -1,0 +1,17 @@
+{
+  "name": "campus-events-worker",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "functions-framework --target=processScheduledJobs --signature-type=cloudevent",
+    "test": "node --test test/**/*.test.js",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@google-cloud/firestore": "^9.4.1",
+    "@google-cloud/functions-framework": "^5.0.5",
+    "nodemailer": "^10.6.4"
+  }
+}

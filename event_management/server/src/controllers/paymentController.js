@@ -1,22 +1,30 @@
-import { prisma } from '../db.js';
+import { db } from '../db/index.js';
+import { docToObject, toIso } from '../db/helpers.js';
 import { notifyUsers } from '../services/notifications.js';
+import { publishDomainEvent } from '../services/pubsub.js';
 import { getAppUrl, getStripe } from '../services/stripe.js';
 
 export async function createPaymentCheckout(request, response, next) {
   try {
-    const registration = await prisma.registration.findUnique({
-      where: { id: request.params.id },
-      include: { event: true, payment: true },
-    });
+    const regId = request.params.id;
+    const regSnap = await db.collection('registrations').doc(regId).get();
+    const registration = docToObject(regSnap);
     if (!registration || registration.studentId !== request.user.id) {
       response.status(404).json({ error: 'Registration not found' });
+      return;
+    }
+
+    const eventSnap = await db.collection('events').doc(registration.eventId).get();
+    const event = docToObject(eventSnap);
+    if (!event) {
+      response.status(404).json({ error: 'Event not found' });
       return;
     }
     if (registration.registrationStatus !== 'ACTIVE') {
       response.status(409).json({ error: 'Only active registrations can be paid' });
       return;
     }
-    if (Number(registration.event.price) <= 0) {
+    if (Number(event.price) <= 0) {
       response.status(400).json({ error: 'This event does not require payment' });
       return;
     }
@@ -27,17 +35,27 @@ export async function createPaymentCheckout(request, response, next) {
 
     const stripe = getStripe();
     const appUrl = getAppUrl();
-    const payment = await prisma.payment.upsert({
-      where: { registrationId: registration.id },
-      create: {
-        registrationId: registration.id,
-        amount: registration.event.price,
-        currency: 'USD',
-        provider: 'STRIPE',
-        status: 'PENDING',
-      },
-      update: { status: 'PENDING' },
-    });
+    const paymentRef = db.collection('payments').doc(regId);
+    const existingPaymentSnap = await paymentRef.get();
+
+    const basePayment = {
+      registrationId: regId,
+      eventId: registration.eventId,
+      studentId: registration.studentId,
+      amount: Number(event.price),
+      currency: 'USD',
+      provider: 'STRIPE',
+      status: 'PENDING',
+      updatedAt: new Date(),
+    };
+    if (!existingPaymentSnap.exists) {
+      basePayment.createdAt = new Date();
+      basePayment.transactionId = null;
+      basePayment.checkoutSessionId = null;
+      basePayment.paidAt = null;
+    }
+    await paymentRef.set(basePayment, { merge: true });
+
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
       customer_email: request.user.email,
@@ -45,22 +63,20 @@ export async function createPaymentCheckout(request, response, next) {
         quantity: 1,
         price_data: {
           currency: 'usd',
-          unit_amount: Math.round(Number(registration.event.price) * 100),
-          product_data: { name: registration.event.title },
+          unit_amount: Math.round(Number(event.price) * 100),
+          product_data: { name: event.title },
         },
       }],
       success_url: `${appUrl}/dashboard?payment=success`,
       cancel_url: `${appUrl}/dashboard?payment=cancelled`,
       metadata: {
-        registrationId: registration.id,
+        registrationId: regId,
         eventId: registration.eventId,
         studentId: registration.studentId,
       },
     });
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: { checkoutSessionId: session.id },
-    });
+
+    await paymentRef.update({ checkoutSessionId: session.id, updatedAt: new Date() });
     response.json({ data: { checkoutUrl: session.url } });
   } catch (error) {
     next(error);
@@ -69,21 +85,27 @@ export async function createPaymentCheckout(request, response, next) {
 
 export async function getPaymentStatus(request, response, next) {
   try {
-    const payment = await prisma.payment.findUnique({
-      where: { id: request.params.id },
-      include: { registration: { select: { studentId: true } } },
-    });
-    if (!payment || (request.user.role !== 'ADMIN' && payment.registration.studentId !== request.user.id)) {
+    const paymentSnap = await db.collection('payments').doc(request.params.id).get();
+    const payment = docToObject(paymentSnap);
+    if (!payment) {
       response.status(404).json({ error: 'Payment not found' });
       return;
     }
+
+    const regSnap = await db.collection('registrations').doc(payment.registrationId).get();
+    const reg = docToObject(regSnap);
+    if (!reg || (request.user.role !== 'ADMIN' && reg.studentId !== request.user.id)) {
+      response.status(404).json({ error: 'Payment not found' });
+      return;
+    }
+
     response.json({
       data: {
         id: payment.id,
-        amount: payment.amount,
+        amount: Number(payment.amount),
         currency: payment.currency,
         status: payment.status,
-        paidAt: payment.paidAt,
+        paidAt: toIso(payment.paidAt),
       },
     });
   } catch (error) {
@@ -118,16 +140,18 @@ export async function stripeWebhook(request, response) {
   }
 
   try {
-    let payment = await prisma.payment.findUnique({
-      where: { checkoutSessionId: session.id },
-      include: { registration: { include: { event: { select: { title: true } } } } },
-    });
-    if (!payment && session.metadata?.registrationId) {
-      payment = await prisma.payment.findUnique({
-        where: { registrationId: session.metadata.registrationId },
-        include: { registration: { include: { event: { select: { title: true } } } } },
-      });
+    let payment = null;
+    const bySessionSnap = await db.collection('payments')
+      .where('checkoutSessionId', '==', session.id)
+      .limit(1)
+      .get();
+    if (!bySessionSnap.empty) {
+      payment = docToObject(bySessionSnap.docs[0]);
+    } else if (session.metadata?.registrationId) {
+      const byRegSnap = await db.collection('payments').doc(session.metadata.registrationId).get();
+      payment = docToObject(byRegSnap);
     }
+
     if (!payment || payment.status === 'PAID') {
       response.json({ received: true });
       return;
@@ -141,42 +165,56 @@ export async function stripeWebhook(request, response) {
       return;
     }
 
-    if (payment.registration.registrationStatus !== 'ACTIVE') {
+    const regSnap = await db.collection('registrations').doc(payment.registrationId).get();
+    const registration = docToObject(regSnap);
+    if (!registration) {
+      response.json({ received: true });
+      return;
+    }
+
+    const eventSnap = await db.collection('events').doc(registration.eventId).get();
+    const eventTitle = eventSnap.exists ? eventSnap.data().title : 'your event';
+
+    if (registration.registrationStatus !== 'ACTIVE') {
       const refund = await getStripe().refunds.create(
         { payment_intent: session.payment_intent },
         { idempotencyKey: `cancelled-registration-${payment.registrationId}-${session.payment_intent}` },
       );
-      await prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: refund.status === 'succeeded' ? 'REFUNDED' : 'PENDING',
-          transactionId: session.payment_intent,
-          checkoutSessionId: session.id,
-        },
+      await db.collection('payments').doc(payment.id).update({
+        status: refund.status === 'succeeded' ? 'REFUNDED' : 'PENDING',
+        transactionId: session.payment_intent,
+        checkoutSessionId: session.id,
+        updatedAt: new Date(),
       });
       response.json({ received: true });
       return;
     }
 
-    await prisma.$transaction([
-      prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: 'PAID',
-          transactionId: session.payment_intent,
-          checkoutSessionId: session.id,
-          paidAt: new Date(),
-        },
-      }),
-      prisma.registration.update({
-        where: { id: payment.registrationId },
-        data: { paymentStatus: 'PAID' },
-      }),
-    ]);
-    await notifyUsers([payment.registration.studentId], {
+    const now = new Date();
+    await db.runTransaction(async (transaction) => {
+      transaction.update(db.collection('payments').doc(payment.id), {
+        status: 'PAID',
+        transactionId: session.payment_intent,
+        checkoutSessionId: session.id,
+        paidAt: now,
+        updatedAt: now,
+      });
+      transaction.update(db.collection('registrations').doc(payment.registrationId), {
+        paymentStatus: 'PAID',
+      });
+    });
+
+    await notifyUsers([registration.studentId], {
       title: 'Payment confirmed',
-      message: `Your payment for ${payment.registration.event.title} has been confirmed.`,
+      message: `Your payment for ${eventTitle} has been confirmed.`,
       type: 'PAYMENT',
+    });
+    await publishDomainEvent('payment.confirmed', {
+      paymentId: payment.id,
+      registrationId: payment.registrationId,
+      eventId: registration.eventId,
+      studentId: registration.studentId,
+      amount: Number(payment.amount),
     });
   } catch (error) {
     console.error('Stripe webhook processing failed:', error);
