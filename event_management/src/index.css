@@ -14,7 +14,9 @@ nav { display: flex; align-items: center; gap: 28px; color: #667080; font-size: 
 .filters { display: flex; gap: 12px; margin: 34px 0; }.filters input, .filters select { padding: 13px 15px; border: 1px solid #d9d9d2; border-radius: 6px; background: #fff; font: inherit; }.filters input { width: min(420px, 100%); }
 .auth-page { max-width: 560px; }
 .auth-form { display: flex; flex-direction: column; gap: 12px; max-width: 420px; margin: 28px 0 16px; }
-.auth-form input { padding: 14px 15px; border: 1px solid #d9d9d2; border-radius: 6px; background: #fff; font: inherit; }
+.auth-form input:not([type="checkbox"]) { padding: 14px 15px; border: 1px solid #d9d9d2; border-radius: 6px; background: #fff; font: inherit; }
+.auth-checkbox { display: inline-flex; align-items: center; gap: 8px; color: #667080; font-size: .9rem; cursor: pointer; user-select: none; }
+.auth-checkbox input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #18202b; cursor: pointer; }
 .auth-form button:disabled { cursor: wait; opacity: .65; }
 .form-error { color: #b42318; margin: 0; font-size: .9rem; }
 .auth-switch { color: #667080; }
@@ -57,7 +59,7 @@ nav { display: flex; align-items: center; gap: 28px; color: #667080; font-size: 
 .qr-card img { width: 160px; height: 160px; }
 .feedback-form { display: grid; gap: 10px; max-width: 540px; margin-top: 20px; }
 .feedback-form label { display: flex; align-items: center; gap: 10px; }
-.feedback-form select, .feedback-form textarea, .auth-form textarea, .auth-form input { padding: 12px; border: 1px solid #d9d9d2; border-radius: 6px; background: #fff; font: inherit; }
+.feedback-form select, .feedback-form textarea, .auth-form textarea, .auth-form input:not([type="checkbox"]) { padding: 12px; border: 1px solid #d9d9d2; border-radius: 6px; background: #fff; font: inherit; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 28px 0; }
 .stat-grid > div { display: flex; flex-direction: column; gap: 5px; }
 .stat-grid strong { font-size: 1.6rem; }
