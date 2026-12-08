@@ -6,7 +6,8 @@ export function LoginPage() {
   const { login, register } = useAuth();
   const navigate = useNavigate();
   const [isRegistering, setIsRegistering] = useState(false);
-  const [form, setForm] = useState({ name: '', email: '', password: '', studentId: '' });
+  const [form, setForm] = useState({ name: '', email: '', password: '', confirmPassword: '', studentId: '' });
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -17,10 +18,19 @@ export function LoginPage() {
   async function submit(event) {
     event.preventDefault();
     setError('');
+    if (isRegistering && form.password !== form.confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
     setSubmitting(true);
     try {
       const authenticatedUser = isRegistering
-        ? await register(form)
+        ? await register({
+            name: form.name,
+            email: form.email,
+            password: form.password,
+            studentId: form.studentId,
+          })
         : await login({ email: form.email, password: form.password });
       navigate(authenticatedUser.role === 'ADMIN' ? '/admin' : authenticatedUser.role === 'ORGANIZER' ? '/organize' : '/dashboard');
     } catch (requestError) {
@@ -38,13 +48,50 @@ export function LoginPage() {
         {isRegistering && <input name="name" value={form.name} onChange={updateField} placeholder="Full name" autoComplete="name" required />}
         {isRegistering && <input name="studentId" value={form.studentId} onChange={updateField} placeholder="Student ID (optional)" />}
         <input name="email" type="email" value={form.email} onChange={updateField} placeholder="Email address" autoComplete="email" required />
-        <input name="password" type="password" value={form.password} onChange={updateField} placeholder="Password (8+ characters)" autoComplete={isRegistering ? 'new-password' : 'current-password'} minLength="8" required />
+        <input
+          name="password"
+          type={showPassword ? 'text' : 'password'}
+          value={form.password}
+          onChange={updateField}
+          placeholder="Password (8+ characters)"
+          autoComplete={isRegistering ? 'new-password' : 'current-password'}
+          minLength="8"
+          required
+        />
+        {isRegistering && (
+          <input
+            name="confirmPassword"
+            type={showPassword ? 'text' : 'password'}
+            value={form.confirmPassword}
+            onChange={updateField}
+            placeholder="Confirm password"
+            autoComplete="new-password"
+            minLength="8"
+            required
+          />
+        )}
+        <label className="auth-checkbox">
+          <input
+            type="checkbox"
+            checked={showPassword}
+            onChange={(event) => setShowPassword(event.target.checked)}
+          />
+          Show password
+        </label>
         {error && <p className="form-error" role="alert">{error}</p>}
         <button className="button button--primary" type="submit" disabled={submitting}>{submitting ? 'Please wait...' : isRegistering ? 'Create account' : 'Sign in'}</button>
       </form>
       <p className="auth-switch">
         {isRegistering ? 'Already have an account?' : 'New to CampusEvents?'}{' '}
-        <button className="text-button" type="button" onClick={() => { setIsRegistering(!isRegistering); setError(''); }}>
+        <button
+          className="text-button"
+          type="button"
+          onClick={() => {
+            setIsRegistering(!isRegistering);
+            setForm((current) => ({ ...current, confirmPassword: '' }));
+            setError('');
+          }}
+        >
           {isRegistering ? 'Sign in' : 'Create an account'}
         </button>
       </p>
