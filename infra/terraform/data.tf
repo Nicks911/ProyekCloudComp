@@ -121,24 +121,6 @@ resource "google_secret_manager_secret_version" "jwt_secret_initial" {
   }
 }
 
-resource "google_secret_manager_secret" "stripe_secret_key" {
-  secret_id  = "${var.service_name}-stripe-secret-key"
-  depends_on = [google_project_service.required]
-
-  replication {
-    auto {}
-  }
-}
-
-resource "google_secret_manager_secret" "stripe_webhook_secret" {
-  secret_id  = "${var.service_name}-stripe-webhook-secret"
-  depends_on = [google_project_service.required]
-
-  replication {
-    auto {}
-  }
-}
-
 resource "google_secret_manager_secret" "smtp_password" {
   secret_id  = "${var.service_name}-smtp-password"
   depends_on = [google_project_service.required]

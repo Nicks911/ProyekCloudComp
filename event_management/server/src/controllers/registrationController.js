@@ -3,7 +3,6 @@ import { docToObject, getMapByIds, toDate, toIso } from '../db/helpers.js';
 import { EventModel } from '../models/EventModel.js';
 import { notifyUsers } from '../services/notifications.js';
 import { publishDomainEvent } from '../services/pubsub.js';
-import { getStripe } from '../services/stripe.js';
 import { httpError } from '../utils/httpError.js';
 import { assertRegistrationAllowed } from '../utils/registrationRules.js';
 
@@ -146,10 +145,9 @@ export async function cancelRegistration(request, response, next) {
     const studentId = request.user.id;
     const regId = registrationDocId(eventId, studentId);
 
-    const [regSnap, eventSnap, paymentSnap] = await Promise.all([
+    const [regSnap, eventSnap] = await Promise.all([
       db.collection('registrations').doc(regId).get(),
       db.collection('events').doc(eventId).get(),
-      db.collection('payments').doc(regId).get(),
     ]);
     const registration = docToObject(regSnap);
     if (!registration || registration.registrationStatus !== 'ACTIVE') {
@@ -157,45 +155,29 @@ export async function cancelRegistration(request, response, next) {
       return;
     }
 
-    const payment = docToObject(paymentSnap);
-    let paymentToRefund = false;
-    if (registration.paymentStatus === 'PAID') {
-      if (payment?.provider !== 'STRIPE' || !payment.transactionId) {
-        response.status(409).json({ error: 'A refund must be completed before cancelling this registration' });
-        return;
-      }
-      const refund = await getStripe().refunds.create(
-        { payment_intent: payment.transactionId },
-        { idempotencyKey: `registration-refund-${registration.id}-${payment.transactionId}` },
-      );
-      if (refund.status !== 'succeeded') {
-        response.status(409).json({ error: 'The payment provider has not completed the refund' });
-        return;
-      }
-      paymentToRefund = true;
-    }
-
     const now = new Date();
-    const updated = await db.runTransaction(async (transaction) => {
+    const { updated, refunded } = await db.runTransaction(async (transaction) => {
       const regRef = db.collection('registrations').doc(regId);
       const eventRef = db.collection('events').doc(eventId);
       const paymentRef = db.collection('payments').doc(regId);
 
-      const [latestRegSnap, latestEventSnap] = await Promise.all([
+      const [latestRegSnap, latestEventSnap, latestPaymentSnap] = await Promise.all([
         transaction.get(regRef),
         transaction.get(eventRef),
+        transaction.get(paymentRef),
       ]);
       const latestReg = docToObject(latestRegSnap);
       if (!latestReg || latestReg.registrationStatus !== 'ACTIVE') {
         throw httpError(404, 'Active registration not found');
       }
 
-      if (paymentToRefund) {
-        transaction.update(paymentRef, { status: 'REFUNDED' });
+      const wasPaid = latestReg.paymentStatus === 'PAID';
+      if (wasPaid && latestPaymentSnap.exists) {
+        transaction.update(paymentRef, { status: 'REFUNDED', updatedAt: now });
       }
       const nextReg = {
         registrationStatus: 'CANCELLED',
-        paymentStatus: paymentToRefund ? 'REFUNDED' : latestReg.paymentStatus,
+        paymentStatus: wasPaid ? 'REFUNDED' : latestReg.paymentStatus,
         cancelledAt: now,
       };
       transaction.update(regRef, nextReg);
@@ -208,7 +190,7 @@ export async function cancelRegistration(request, response, next) {
         });
       }
 
-      return { ...latestReg, ...nextReg };
+      return { updated: { ...latestReg, ...nextReg }, refunded: wasPaid };
     });
 
     const eventTitle = eventSnap.exists ? eventSnap.data().title : 'this event';
@@ -221,7 +203,7 @@ export async function cancelRegistration(request, response, next) {
       registrationId: regId,
       eventId,
       studentId,
-      refunded: paymentToRefund,
+      refunded,
     });
 
     response.json({ data: formatRegistration(updated) });

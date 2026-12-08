@@ -12,7 +12,6 @@ import organizerRoutes from './routes/organizerRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import attendanceRoutes from './routes/attendanceRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
-import { stripeWebhook } from './controllers/paymentController.js';
 import certificateRoutes from './routes/certificateRoutes.js';
 import feedbackRoutes from './routes/feedbackRoutes.js';
 import { getSecretManagerStatus } from './config/gcpSecrets.js';
@@ -50,7 +49,6 @@ app.use(cors({
   credentials: true,
 }));
 
-app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), stripeWebhook);
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 

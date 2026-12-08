@@ -229,21 +229,17 @@ npx -y firebase-tools@latest deploy --only firestore:rules --project YOUR_GCP_PR
 
 ---
 
-## 7. Setup Secret Manager (Stripe & SMTP Opsional)
+## 7. Setup Secret Manager (SMTP Opsional)
 
-Terraform membuat 4 secret container di Secret Manager:
+Terraform membuat secret di Secret Manager:
 - `campus-events-jwt-secret` *(sudah terisi otomatis oleh Terraform)*
-- `campus-events-stripe-secret-key` *(opsional, hanya untuk pembayaran test-mode Stripe)*
-- `campus-events-stripe-webhook-secret` *(opsional, hanya untuk webhook Stripe)*
 - `campus-events-smtp-password` *(opsional, hanya jika mengirim email via SMTP)*
 
-Jika ingin mengaktifkan Stripe dan/atau SMTP email notification:
+Jika ingin mengaktifkan SMTP email notification:
 
 ### Langkah 7.1 — Isi Versi Secret di Secret Manager
 
 ```powershell
-echo -n "sk_test_xxx" | gcloud secrets versions add campus-events-stripe-secret-key --data-file=-
-echo -n "whsec_xxx" | gcloud secrets versions add campus-events-stripe-webhook-secret --data-file=-
 echo -n "smtp_app_password" | gcloud secrets versions add campus-events-smtp-password --data-file=-
 ```
 
@@ -252,7 +248,7 @@ echo -n "smtp_app_password" | gcloud secrets versions add campus-events-smtp-pas
 ```powershell
 gcloud run services update campus-events `
   --region=asia-southeast2 `
-  --update-secrets=STRIPE_SECRET_KEY=campus-events-stripe-secret-key:latest,STRIPE_WEBHOOK_SECRET=campus-events-stripe-webhook-secret:latest,SMTP_PASSWORD=campus-events-smtp-password:latest `
+  --update-secrets=SMTP_PASSWORD=campus-events-smtp-password:latest `
   --update-env-vars=SMTP_HOST=smtp.gmail.com,SMTP_PORT=587,SMTP_SECURE=false,SMTP_USER=email@domain.com,SMTP_FROM="CampusEvents <email@domain.com>"
 ```
 
@@ -279,7 +275,7 @@ Pipeline ini menjalankan:
 
 ### Langkah 8.2 — Set `CLIENT_URL` & `APP_URL` di Cloud Run
 
-Setelah deploy selesai, arahkan `CLIENT_URL` dan `APP_URL` ke URL publik layanan Anda (URL Cloud Run atau URL custom domain Load Balancer jika memakai Cloud Armor) agar CORS, cookie `httpOnly`, Stripe redirect, dan URL verifikasi sertifikat bekerja dengan benar:
+Setelah deploy selesai, arahkan `CLIENT_URL` dan `APP_URL` ke URL publik layanan Anda (URL Cloud Run atau URL custom domain Load Balancer jika memakai Cloud Armor) agar CORS, cookie `httpOnly`, dan URL verifikasi sertifikat bekerja dengan benar:
 
 ```powershell
 $RUN_URL = gcloud run services describe campus-events --region=asia-southeast2 --format="value(status.url)"

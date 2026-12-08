@@ -42,9 +42,11 @@ export function StudentDashboard() {
 
   async function pay(registrationId) {
     setError('');
+    setNotice('');
     try {
-      const { checkoutUrl } = await apiRequest(`/api/registrations/${registrationId}/payment`, { method: 'POST' });
-      window.location.assign(checkoutUrl);
+      await apiRequest(`/api/registrations/${registrationId}/payment`, { method: 'POST' });
+      setNotice('Payment confirmed.');
+      await load();
     } catch (requestError) {
       setError(requestError.message);
     }

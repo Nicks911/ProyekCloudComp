@@ -255,6 +255,64 @@ test('end-to-end event lifecycle on Firestore store (auth, approval, registratio
     assert.equal(analytics.events, 1);
     assert.equal(analytics.activeRegistrations, 1);
     assert.equal(analytics.attendances, 1);
+
+    // 8. Paid event direct payment approval & refund on cancellation (no Stripe)
+    const paidEventRes = await fetch(`${server.baseUrl}/api/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: orgCookie },
+      body: JSON.stringify({
+        title: 'Paid Cloud Workshop',
+        description: 'Advanced hands-on Google Cloud session with lunch included.',
+        category: 'Technology',
+        location: 'Room 101',
+        startDate: new Date(now + 40 * 60 * 1000).toISOString(),
+        endDate: new Date(now + 100 * 60 * 1000).toISOString(),
+        registrationDeadline: new Date(now + 30 * 60 * 1000).toISOString(),
+        capacity: 10,
+        price: 100,
+      }),
+    });
+    assert.equal(paidEventRes.status, 201);
+    const paidEvent = (await paidEventRes.json()).data;
+
+    await fetch(`${server.baseUrl}/api/events/${paidEvent.id}/submit`, {
+      method: 'POST',
+      headers: { Cookie: orgCookie },
+    });
+    await fetch(`${server.baseUrl}/api/admin/events/${paidEvent.id}/approve`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({}),
+    });
+
+    const paidRegRes = await fetch(`${server.baseUrl}/api/events/${paidEvent.id}/register`, {
+      method: 'POST',
+      headers: { Cookie: studentCookie },
+    });
+    assert.equal(paidRegRes.status, 201);
+    const paidReg = (await paidRegRes.json()).data;
+    assert.equal(paidReg.paymentStatus, 'PENDING');
+
+    const payRes = await fetch(`${server.baseUrl}/api/registrations/${paidReg.id}/payment`, {
+      method: 'POST',
+      headers: { Cookie: studentCookie },
+    });
+    assert.equal(payRes.status, 200);
+    const paymentData = (await payRes.json()).data;
+    assert.equal(paymentData.status, 'PAID');
+    assert.equal(paymentData.amount, 100);
+
+    const paidAnalyticsRes = await fetch(`${server.baseUrl}/api/admin/analytics`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal((await paidAnalyticsRes.json()).data.paidRevenue, 100);
+
+    const cancelPaidRes = await fetch(`${server.baseUrl}/api/events/${paidEvent.id}/register`, {
+      method: 'DELETE',
+      headers: { Cookie: studentCookie },
+    });
+    assert.equal(cancelPaidRes.status, 200);
+    assert.equal((await cancelPaidRes.json()).data.paymentStatus, 'REFUNDED');
   } finally {
     await server.close();
   }

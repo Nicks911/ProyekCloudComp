@@ -2,8 +2,6 @@ import { SecretManagerServiceClient } from '@google-cloud/secret-manager';
 
 const DEFAULT_SECRET_MAPPING = {
   JWT_SECRET: 'JWT_SECRET_NAME',
-  STRIPE_SECRET_KEY: 'STRIPE_SECRET_KEY_NAME',
-  STRIPE_WEBHOOK_SECRET: 'STRIPE_WEBHOOK_SECRET_NAME',
   SMTP_PASSWORD: 'SMTP_PASSWORD_NAME',
 };
 

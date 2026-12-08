@@ -16,7 +16,7 @@ event_management/
 │       ├── middleware/     # JWT auth & Multer image upload validation
 │       ├── models/         # Firestore domain models (UserModel, EventModel)
 │       ├── routes/         # API route definitions
-│       ├── services/       # Cloud Storage, Vertex AI Gemini, Pub/Sub, Notifications, Stripe
+│       ├── services/       # Cloud Storage, Vertex AI Gemini, Pub/Sub, Notifications
 │       └── scripts/        # Initial Admin & category bootstrapper
 └── src/
     ├── components/         # Reusable React UI
