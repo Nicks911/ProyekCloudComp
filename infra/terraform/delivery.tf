@@ -1,16 +1,34 @@
+locals {
+  use_2nd_gen_repo = var.cloudbuild_repository != ""
+  trigger_location = var.cloudbuild_trigger_location != "" ? var.cloudbuild_trigger_location : var.region
+}
+
 resource "google_cloudbuild_trigger" "github_delivery" {
   count       = var.enable_github_trigger ? 1 : 0
   name        = "${var.service_name}-github-deploy"
   description = "Build Docker image, push to Artifact Registry, and deploy to Cloud Run on push to main"
-  location    = var.region
+  location    = local.trigger_location
   filename    = "cloudbuild.yaml"
   depends_on  = [google_project_service.required]
 
-  github {
-    owner = var.github_owner
-    name  = var.github_repo
-    push {
-      branch = var.github_branch_regex
+  dynamic "repository_event_config" {
+    for_each = local.use_2nd_gen_repo ? [1] : []
+    content {
+      repository = var.cloudbuild_repository
+      push {
+        branch = var.github_branch_regex
+      }
+    }
+  }
+
+  dynamic "github" {
+    for_each = local.use_2nd_gen_repo ? [] : [1]
+    content {
+      owner = var.github_owner
+      name  = var.github_repo
+      push {
+        branch = var.github_branch_regex
+      }
     }
   }
 

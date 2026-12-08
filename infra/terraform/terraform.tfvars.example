@@ -12,3 +12,7 @@ domain_name                = ""
 enable_github_trigger = false
 github_owner          = "your-github-username"
 github_repo           = "ProyekCloudComp"
+# For Cloud Build 2nd-gen Repositories (recommended), set full repository resource path:
+# cloudbuild_repository = "projects/PROJECT_ID/locations/asia-southeast2/connections/CONNECTION/repositories/REPO"
+# If using 1st-gen GitHub connection in 'global', set:
+# cloudbuild_trigger_location = "global"

@@ -123,6 +123,18 @@ variable "github_branch_regex" {
   default     = "^main$"
 }
 
+variable "cloudbuild_repository" {
+  description = "Optional Cloud Build 2nd-gen repository resource path (projects/.../locations/.../connections/.../repositories/...). Leave empty to use 1st-gen GitHub connection."
+  type        = string
+  default     = ""
+}
+
+variable "cloudbuild_trigger_location" {
+  description = "Region/location for the Cloud Build trigger (defaults to var.region; set to 'global' if using a global 1st-gen GitHub connection)"
+  type        = string
+  default     = ""
+}
+
 variable "force_destroy_buckets" {
   description = "Allow Terraform to destroy non-empty GCS buckets (use false in production)"
   type        = bool

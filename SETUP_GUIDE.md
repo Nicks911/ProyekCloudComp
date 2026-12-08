@@ -294,14 +294,19 @@ gcloud run services update campus-events `
 
 ### A. Menghubungkan GitHub → Cloud Build (Auto-Deploy pada Push ke `main`)
 
-1. Buka **Google Cloud Console → Cloud Build → Repositories** (atau **Triggers**), lalu hubungkan repositori GitHub `ProyekCloudComp` melalui otorisasi GitHub App.
-2. Edit `infra/terraform/terraform.tfvars`:
+1. Buka **Google Cloud Console → Cloud Build → Repositories** (region `asia-southeast2`), buat host connection GitHub (**2nd gen**) lalu klik **Link repository** ke `ProyekCloudComp`.
+2. Ambil resource name repository 2nd-gen Anda:
+   ```powershell
+   gcloud builds connections list --region=asia-southeast2 --project=YOUR_GCP_PROJECT_ID
+   gcloud builds repositories list --region=asia-southeast2 --connection=NAMA_CONNECTION --project=YOUR_GCP_PROJECT_ID
+   ```
+3. Edit `infra/terraform/terraform.tfvars`:
    ```hcl
    enable_github_trigger = true
-   github_owner          = "USERNAME_GITHUB_ANDA"
-   github_repo           = "ProyekCloudComp"
+   cloudbuild_repository = "projects/YOUR_GCP_PROJECT_ID/locations/asia-southeast2/connections/NAMA_CONNECTION/repositories/NAMA_REPO"
    ```
-3. Jalankan kembali `terraform apply` di folder `infra/terraform/`.
+   *(Atau jika Anda memakai koneksi GitHub **1st gen**, kosongkan `cloudbuild_repository`, isi `github_owner` & `github_repo`, dan set `cloudbuild_trigger_location = "global"` bila koneksinya dibuat di `global`.)*
+4. Jalankan kembali `terraform apply` di folder `infra/terraform/`.
    Setiap push ke branch `main` kini otomatis memicu `cloudbuild.yaml`.
 
 ### B. Mengaktifkan GitHub Actions Workflows
