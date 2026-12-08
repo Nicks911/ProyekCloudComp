@@ -44,7 +44,13 @@ export async function apiRequest(path, options = {}) {
       ? await response.json()
       : await response.text();
   if (!response.ok) {
-    throw new Error(body?.error || body || 'Request failed');
+    const details = body?.details && typeof body.details === 'object'
+      ? Object.entries(body.details)
+          .flatMap(([field, messages]) => (Array.isArray(messages) ? messages : [messages]).filter(Boolean).map((msg) => `${field}: ${msg}`))
+          .join(' · ')
+      : '';
+    const baseMessage = body?.error || (typeof body === 'string' ? body : '') || 'Request failed';
+    throw new Error(details ? `${baseMessage} (${details})` : baseMessage);
   }
   return body?.data;
 }

@@ -153,7 +153,7 @@ export function OrganizerPage() {
       <div className="organizer-layout">
         <form className="event-form" onSubmit={submit}>
           <h2>Create event</h2>
-          <input name="title" value={form.title} onChange={updateField} placeholder="Event title" required />
+          <input name="title" value={form.title} onChange={updateField} placeholder="Event title" minLength="3" maxLength="160" required />
 
           <div className="ai-panel">
             <div className="ai-panel__header">
@@ -203,15 +203,15 @@ export function OrganizerPage() {
             {aiError && <p className="form-error" role="alert">{aiError}</p>}
           </div>
 
-          <textarea name="description" value={form.description} onChange={updateField} placeholder="Describe the event" rows="5" required />
+          <textarea name="description" value={form.description} onChange={updateField} placeholder="Describe the event" rows="5" minLength="10" maxLength="5000" required />
           <div className="form-grid">
-            <input name="category" value={form.category} onChange={updateField} placeholder="Category" required />
-            <input name="location" value={form.location} onChange={updateField} placeholder="Location" required />
+            <input name="category" value={form.category} onChange={updateField} placeholder="Category" minLength="2" maxLength="80" required />
+            <input name="location" value={form.location} onChange={updateField} placeholder="Location" minLength="2" maxLength="200" required />
             <label>Starts<input name="startDate" type="datetime-local" value={form.startDate} onChange={updateField} required /></label>
             <label>Ends<input name="endDate" type="datetime-local" value={form.endDate} onChange={updateField} required /></label>
             <label>Registration closes<input name="registrationDeadline" type="datetime-local" value={form.registrationDeadline} onChange={updateField} required /></label>
-            <label>Capacity<input name="capacity" type="number" min="1" value={form.capacity} onChange={updateField} required /></label>
-            <label>Price<input name="price" type="number" min="0" step="0.01" value={form.price} onChange={updateField} required /></label>
+            <label>Capacity<input name="capacity" type="number" min="1" max="100000" value={form.capacity} onChange={updateField} required /></label>
+            <label>Price<input name="price" type="number" min="0" max="1000000" step="0.01" value={form.price} onChange={updateField} required /></label>
           </div>
           <label>Poster image (JPEG, PNG, or WebP, up to 5 MB)
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={(change) => setPoster(change.target.files?.[0] || null)} />
