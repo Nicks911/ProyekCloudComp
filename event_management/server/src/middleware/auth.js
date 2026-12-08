@@ -33,7 +33,9 @@ export function clearAuthCookie(response) {
 
 export async function requireAuth(request, response, next) {
   try {
-    const token = request.cookies?.[authCookieName];
+    const authHeader = request.headers.authorization;
+    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const token = bearerToken || request.cookies?.[authCookieName];
     if (!token) {
       response.status(401).json({ error: 'Authentication required' });
       return;

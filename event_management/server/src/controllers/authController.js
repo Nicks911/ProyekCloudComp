@@ -44,9 +44,10 @@ export async function register(request, response, next) {
       role: 'STUDENT',
       studentId: input.studentId,
     });
-    setAuthCookie(response, createAuthToken(user));
+    const token = createAuthToken(user);
+    setAuthCookie(response, token);
     await publishDomainEvent('user.registered', { userId: user.id, role: user.role });
-    response.status(201).json({ data: publicUser(user) });
+    response.status(201).json({ data: { ...publicUser(user), token } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       response.status(400).json({ error: 'Invalid registration data', details: error.flatten().fieldErrors });
@@ -68,8 +69,9 @@ export async function login(request, response, next) {
       return;
     }
 
-    setAuthCookie(response, createAuthToken(user));
-    response.json({ data: publicUser(user) });
+    const token = createAuthToken(user);
+    setAuthCookie(response, token);
+    response.json({ data: { ...publicUser(user), token } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       response.status(400).json({ error: 'Invalid login data' });

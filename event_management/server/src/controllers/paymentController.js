@@ -2,7 +2,87 @@ import { db } from '../db/index.js';
 import { docToObject, toIso } from '../db/helpers.js';
 import { notifyUsers } from '../services/notifications.js';
 import { publishDomainEvent } from '../services/pubsub.js';
-import { getAppUrl, getStripe } from '../services/stripe.js';
+import { pushToUser } from '../services/wsHub.js';
+import {
+  createSnapTransaction,
+  getAppUrl,
+  getMidtransTransactionStatus,
+  isMidtransConfigured,
+  verifyMidtransSignature,
+} from '../services/midtrans.js';
+
+function isMidtransPaid(payload) {
+  const txStatus = payload.transaction_status;
+  if (txStatus === 'settlement') return true;
+  if (txStatus === 'capture') {
+    return !payload.fraud_status || payload.fraud_status === 'accept';
+  }
+  return false;
+}
+
+async function applyMidtransStatus(payment, payload) {
+  if (!payment || payment.status === 'PAID') return payment;
+
+  if (isMidtransPaid(payload)) {
+    const regSnap = await db.collection('registrations').doc(payment.registrationId).get();
+    const registration = docToObject(regSnap);
+    if (!registration) return payment;
+
+    const eventSnap = await db.collection('events').doc(registration.eventId).get();
+    const eventTitle = eventSnap.exists ? eventSnap.data().title : 'your event';
+    const now = new Date();
+    const nextStatus = registration.registrationStatus === 'ACTIVE' ? 'PAID' : 'CANCELLED_AFTER_PAY';
+
+    await db.runTransaction(async (transaction) => {
+      transaction.update(db.collection('payments').doc(payment.id), {
+        status: nextStatus,
+        transactionId: payload.transaction_id || payment.transactionId || null,
+        paidAt: now,
+        updatedAt: now,
+      });
+      if (registration.registrationStatus === 'ACTIVE') {
+        transaction.update(db.collection('registrations').doc(payment.registrationId), {
+          paymentStatus: 'PAID',
+        });
+      }
+    });
+
+    if (registration.registrationStatus === 'ACTIVE') {
+      await notifyUsers([registration.studentId], {
+        title: 'Payment confirmed',
+        message: `Your Midtrans payment for ${eventTitle} has been confirmed.`,
+        type: 'PAYMENT',
+      });
+      pushToUser(registration.studentId, {
+        type: 'payment.confirmed',
+        registrationId: payment.registrationId,
+        paymentId: payment.id,
+        status: 'PAID',
+      });
+      await publishDomainEvent('payment.confirmed', {
+        paymentId: payment.id,
+        registrationId: payment.registrationId,
+        eventId: registration.eventId,
+        studentId: registration.studentId,
+        amount: Number(payment.amount),
+      });
+    }
+
+    return { ...payment, status: nextStatus, paidAt: now };
+  }
+
+  if (['deny', 'cancel', 'expire'].includes(payload.transaction_status)) {
+    const failedStatus = payload.transaction_status === 'expire' ? 'EXPIRED' : 'FAILED';
+    await db.collection('payments').doc(payment.id).update({
+      status: failedStatus,
+      transactionId: payload.transaction_id || payment.transactionId || null,
+      updatedAt: new Date(),
+    });
+    return { ...payment, status: failedStatus };
+  }
+
+  return payment;
+}
 
 export async function createPaymentCheckout(request, response, next) {
   try {
@@ -33,51 +113,51 @@ export async function createPaymentCheckout(request, response, next) {
       return;
     }
 
-    const stripe = getStripe();
     const appUrl = getAppUrl();
     const paymentRef = db.collection('payments').doc(regId);
     const existingPaymentSnap = await paymentRef.get();
+    const grossAmount = Math.max(1, Math.round(Number(event.price)));
+    const orderId = `ce-${regId.slice(0, 12)}-${Date.now()}`;
 
     const basePayment = {
       registrationId: regId,
       eventId: registration.eventId,
       studentId: registration.studentId,
-      amount: Number(event.price),
-      currency: 'USD',
-      provider: 'STRIPE',
+      amount: grossAmount,
+      currency: 'IDR',
+      provider: 'MIDTRANS',
+      orderId,
       status: 'PENDING',
       updatedAt: new Date(),
     };
     if (!existingPaymentSnap.exists) {
       basePayment.createdAt = new Date();
       basePayment.transactionId = null;
-      basePayment.checkoutSessionId = null;
+      basePayment.snapToken = null;
       basePayment.paidAt = null;
     }
     await paymentRef.set(basePayment, { merge: true });
 
-    const session = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      customer_email: request.user.email,
-      line_items: [{
-        quantity: 1,
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(Number(event.price) * 100),
-          product_data: { name: event.title },
-        },
-      }],
-      success_url: `${appUrl}/dashboard?payment=success`,
-      cancel_url: `${appUrl}/dashboard?payment=cancelled`,
-      metadata: {
-        registrationId: regId,
-        eventId: registration.eventId,
-        studentId: registration.studentId,
+    const snap = await createSnapTransaction({
+      orderId,
+      grossAmount,
+      customer: {
+        name: request.user.name,
+        email: request.user.email,
       },
+      item: {
+        id: event.id,
+        name: event.title,
+      },
+      finishUrl: `${appUrl}/dashboard?payment=success&regId=${encodeURIComponent(regId)}`,
     });
 
-    await paymentRef.update({ checkoutSessionId: session.id, updatedAt: new Date() });
-    response.json({ data: { checkoutUrl: session.url } });
+    await paymentRef.update({
+      snapToken: snap.token,
+      checkoutUrl: snap.redirect_url,
+      updatedAt: new Date(),
+    });
+    response.json({ data: { checkoutUrl: snap.redirect_url, snapToken: snap.token, orderId } });
   } catch (error) {
     next(error);
   }
@@ -86,7 +166,7 @@ export async function createPaymentCheckout(request, response, next) {
 export async function getPaymentStatus(request, response, next) {
   try {
     const paymentSnap = await db.collection('payments').doc(request.params.id).get();
-    const payment = docToObject(paymentSnap);
+    let payment = docToObject(paymentSnap);
     if (!payment) {
       response.status(404).json({ error: 'Payment not found' });
       return;
@@ -99,11 +179,22 @@ export async function getPaymentStatus(request, response, next) {
       return;
     }
 
+    if (payment.status === 'PENDING' && payment.orderId && isMidtransConfigured()) {
+      try {
+        const statusPayload = await getMidtransTransactionStatus(payment.orderId);
+        payment = await applyMidtransStatus(payment, statusPayload);
+      } catch (syncError) {
+        console.warn('Midtrans status sync skipped:', syncError.message);
+      }
+    }
+
     response.json({
       data: {
         id: payment.id,
+        orderId: payment.orderId ?? null,
         amount: Number(payment.amount),
         currency: payment.currency,
+        provider: payment.provider,
         status: payment.status,
         paidAt: toIso(payment.paidAt),
       },
@@ -113,113 +204,40 @@ export async function getPaymentStatus(request, response, next) {
   }
 }
 
-export async function stripeWebhook(request, response) {
-  const signature = request.headers['stripe-signature'];
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-  if (!webhookSecret) {
-    response.status(503).json({ error: 'Stripe webhook is not configured' });
+export async function midtransWebhook(request, response) {
+  if (!isMidtransConfigured()) {
+    response.status(503).json({ error: 'Midtrans webhook is not configured' });
     return;
   }
 
-  let event;
-  try {
-    event = getStripe().webhooks.constructEvent(request.body, signature, webhookSecret);
-  } catch (error) {
-    response.status(400).json({ error: `Invalid Stripe webhook: ${error.message}` });
-    return;
-  }
-
-  if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) {
-    response.json({ received: true });
-    return;
-  }
-  const session = event.data.object;
-  if (session.payment_status !== 'paid' || typeof session.payment_intent !== 'string') {
-    response.json({ received: true });
+  const payload = request.body || {};
+  const validSignature = verifyMidtransSignature({
+    orderId: payload.order_id,
+    statusCode: payload.status_code,
+    grossAmount: payload.gross_amount,
+    signatureKey: payload.signature_key,
+  });
+  if (!validSignature) {
+    response.status(403).json({ error: 'Invalid Midtrans signature' });
     return;
   }
 
   try {
-    let payment = null;
-    const bySessionSnap = await db.collection('payments')
-      .where('checkoutSessionId', '==', session.id)
+    const byOrderSnap = await db.collection('payments')
+      .where('orderId', '==', payload.order_id)
       .limit(1)
       .get();
-    if (!bySessionSnap.empty) {
-      payment = docToObject(bySessionSnap.docs[0]);
-    } else if (session.metadata?.registrationId) {
-      const byRegSnap = await db.collection('payments').doc(session.metadata.registrationId).get();
-      payment = docToObject(byRegSnap);
-    }
 
-    if (!payment || payment.status === 'PAID') {
-      response.json({ received: true });
-      return;
-    }
-    if (
-      payment.provider !== 'STRIPE'
-      || Math.round(Number(payment.amount) * 100) !== session.amount_total
-      || payment.currency.toLowerCase() !== session.currency
-    ) {
-      response.status(400).json({ error: 'Stripe checkout does not match the recorded payment' });
-      return;
-    }
-
-    const regSnap = await db.collection('registrations').doc(payment.registrationId).get();
-    const registration = docToObject(regSnap);
-    if (!registration) {
+    const payment = !byOrderSnap.empty ? docToObject(byOrderSnap.docs[0]) : null;
+    if (!payment) {
       response.json({ received: true });
       return;
     }
 
-    const eventSnap = await db.collection('events').doc(registration.eventId).get();
-    const eventTitle = eventSnap.exists ? eventSnap.data().title : 'your event';
-
-    if (registration.registrationStatus !== 'ACTIVE') {
-      const refund = await getStripe().refunds.create(
-        { payment_intent: session.payment_intent },
-        { idempotencyKey: `cancelled-registration-${payment.registrationId}-${session.payment_intent}` },
-      );
-      await db.collection('payments').doc(payment.id).update({
-        status: refund.status === 'succeeded' ? 'REFUNDED' : 'PENDING',
-        transactionId: session.payment_intent,
-        checkoutSessionId: session.id,
-        updatedAt: new Date(),
-      });
-      response.json({ received: true });
-      return;
-    }
-
-    const now = new Date();
-    await db.runTransaction(async (transaction) => {
-      transaction.update(db.collection('payments').doc(payment.id), {
-        status: 'PAID',
-        transactionId: session.payment_intent,
-        checkoutSessionId: session.id,
-        paidAt: now,
-        updatedAt: now,
-      });
-      transaction.update(db.collection('registrations').doc(payment.registrationId), {
-        paymentStatus: 'PAID',
-      });
-    });
-
-    await notifyUsers([registration.studentId], {
-      title: 'Payment confirmed',
-      message: `Your payment for ${eventTitle} has been confirmed.`,
-      type: 'PAYMENT',
-    });
-    await publishDomainEvent('payment.confirmed', {
-      paymentId: payment.id,
-      registrationId: payment.registrationId,
-      eventId: registration.eventId,
-      studentId: registration.studentId,
-      amount: Number(payment.amount),
-    });
+    await applyMidtransStatus(payment, payload);
+    response.json({ received: true });
   } catch (error) {
-    console.error('Stripe webhook processing failed:', error);
+    console.error('Midtrans webhook processing failed:', error);
     response.status(500).json({ error: 'Payment event could not be processed' });
-    return;
   }
-  response.json({ received: true });
 }

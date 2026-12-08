@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { EventCard } from './components/EventCard.jsx';
 import { AdminPage } from './pages/AdminPage.jsx';
 import { EventDetailsPage } from './pages/EventDetailsPage.jsx';
@@ -58,14 +58,38 @@ function HomePage() {
   );
 }
 
+function LoginRoute({ user }) {
+  const [searchParams] = useSearchParams();
+  const addingAccount = searchParams.get('addAccount') === '1';
+  if (user && !addingAccount) {
+    return <Navigate to={user.role === 'ADMIN' ? '/admin' : user.role === 'ORGANIZER' ? '/organize' : '/dashboard'} replace />;
+  }
+  return <LoginPage />;
+}
+
 function App() {
-  const { user, logout } = useAuth();
+  const { user, accounts, wsConnected, switchAccount, logout } = useAuth();
+  const navigate = useNavigate();
   const [logoutError, setLogoutError] = useState('');
 
   async function handleLogout() {
     setLogoutError('');
     try {
       await logout();
+    } catch (error) {
+      setLogoutError(error.message);
+    }
+  }
+
+  async function handleSwitchAccount(event) {
+    const targetId = event.target.value;
+    if (!targetId || targetId === user?.id) return;
+    setLogoutError('');
+    try {
+      const nextUser = await switchAccount(targetId);
+      if (nextUser) {
+        navigate(nextUser.role === 'ADMIN' ? '/admin' : nextUser.role === 'ORGANIZER' ? '/organize' : '/dashboard');
+      }
     } catch (error) {
       setLogoutError(error.message);
     }
@@ -81,7 +105,24 @@ function App() {
           {user?.role === 'ORGANIZER' && <Link to="/organize">Manage events</Link>}
           {user?.role === 'ADMIN' && <Link to="/admin">Admin</Link>}
           {user && <Link to="/notifications">Notifications</Link>}
-          {user ? <><span>{user.name}</span><button className="button button--small" onClick={handleLogout}>Sign out</button></> : <Link to="/login" className="button button--small">Sign in</Link>}
+          {user ? (
+            <div className="account-switcher">
+              <span className={`ws-indicator ${wsConnected ? 'ws-indicator--online' : ''}`} title={wsConnected ? 'WebSocket connected' : 'WebSocket offline'} />
+              {accounts.length > 1 ? (
+                <select className="account-select" aria-label="Switch account" value={user.id} onChange={handleSwitchAccount}>
+                  {accounts.map((item) => (
+                    <option key={item.user.id} value={item.user.id}>
+                      {item.user.name} ({item.user.role})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span>{user.name}</span>
+              )}
+              <Link to="/login?addAccount=1" className="text-button">+ Account</Link>
+              <button className="button button--small" onClick={handleLogout}>Sign out</button>
+            </div>
+          ) : <Link to="/login" className="button button--small">Sign in</Link>}
         </nav>
       </header>
       {logoutError && <p className="form-error section" role="alert">{logoutError}</p>}
@@ -97,7 +138,7 @@ function App() {
           <Route path="/dashboard" element={<ProtectedRoute roles={['STUDENT']}><StudentDashboard /></ProtectedRoute>} />
           <Route path="/admin" element={<ProtectedRoute roles={['ADMIN']}><AdminPage /></ProtectedRoute>} />
           <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
-          <Route path="/login" element={user ? <Navigate to={user.role === 'ADMIN' ? '/admin' : user.role === 'ORGANIZER' ? '/organize' : '/dashboard'} replace /> : <LoginPage />} />
+          <Route path="/login" element={<LoginRoute user={user} />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
