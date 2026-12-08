@@ -11,6 +11,8 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const studentIdPattern = /^\d{2}(?:\d{2})?[A-Za-z0-9]{1,6}\d{2,6}$/;
+
   function updateField(event) {
     setForm({ ...form, [event.target.name]: event.target.value });
   }
@@ -18,6 +20,10 @@ export function LoginPage() {
   async function submit(event) {
     event.preventDefault();
     setError('');
+    if (isRegistering && !studentIdPattern.test(form.studentId.trim())) {
+      setError('Student ID must follow the format: Entry Year + Major Code + Student Number (e.g. 2024TI001).');
+      return;
+    }
     if (isRegistering && form.password !== form.confirmPassword) {
       setError('Passwords do not match.');
       return;
@@ -29,7 +35,7 @@ export function LoginPage() {
             name: form.name,
             email: form.email,
             password: form.password,
-            studentId: form.studentId,
+            studentId: form.studentId.trim(),
           })
         : await login({ email: form.email, password: form.password });
       navigate(authenticatedUser.role === 'ADMIN' ? '/admin' : authenticatedUser.role === 'ORGANIZER' ? '/organize' : '/dashboard');
@@ -46,7 +52,16 @@ export function LoginPage() {
       <h1>{isRegistering ? 'Create your account' : 'Sign in'}</h1>
       <form className="auth-form" onSubmit={submit}>
         {isRegistering && <input name="name" value={form.name} onChange={updateField} placeholder="Full name" autoComplete="name" required />}
-        {isRegistering && <input name="studentId" value={form.studentId} onChange={updateField} placeholder="Student ID (optional)" />}
+        {isRegistering && (
+          <input
+            name="studentId"
+            value={form.studentId}
+            onChange={updateField}
+            placeholder="Student ID (Year + Major Code + No., e.g. 2024TI001)"
+            title="Format: Entry Year + Major Code + Student Number (e.g. 2024TI001 or 202401001)"
+            required
+          />
+        )}
         <input name="email" type="email" value={form.email} onChange={updateField} placeholder="Email address" autoComplete="email" required />
         <input
           name="password"
