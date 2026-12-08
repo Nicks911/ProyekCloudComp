@@ -138,6 +138,7 @@ export async function createPaymentCheckout(request, response, next) {
     }
     await paymentRef.set(basePayment, { merge: true });
 
+<<<<<<< HEAD
     const snap = await createSnapTransaction({
       orderId,
       grossAmount,
@@ -151,6 +152,37 @@ export async function createPaymentCheckout(request, response, next) {
       },
       finishUrl: `${appUrl}/dashboard?payment=success&regId=${encodeURIComponent(regId)}`,
     });
+=======
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        customer_email: request.user.email,
+        line_items: [{
+          quantity: 1,
+          price_data: {
+            currency: 'usd',
+            unit_amount: Math.round(Number(event.price) * 100),
+            product_data: { name: event.title },
+          },
+        }],
+        success_url: `${appUrl}/dashboard?payment=success`,
+        cancel_url: `${appUrl}/dashboard?payment=cancelled`,
+        metadata: {
+          registrationId: regId,
+          eventId: registration.eventId,
+          studentId: registration.studentId,
+        },
+      });
+    } catch (stripeError) {
+      const status = stripeError?.statusCode && stripeError.statusCode >= 400 && stripeError.statusCode < 500
+        ? stripeError.statusCode
+        : 502;
+      throw httpError(status, `Stripe checkout failed: ${stripeError?.message || 'Unable to start payment'}`, {
+        expose: true,
+      });
+    }
+>>>>>>> 8d07e4d69e47cef35aa17f656600b6183b6a7436
 
     await paymentRef.update({
       snapToken: snap.token,

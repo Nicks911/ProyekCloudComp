@@ -212,6 +212,7 @@ export async function generateEventDescription(rawInput, {
     throw httpError(
       503,
       'Gemini on Vertex AI is not configured. Set GOOGLE_CLOUD_PROJECT (or VERTEX_AI_MOCK=true for offline dev).',
+      { expose: true },
     );
   }
 

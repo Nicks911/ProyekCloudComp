@@ -7,6 +7,7 @@ process.env.DATA_BACKEND = 'memory';
 const { loadRuntimeSecrets } = await import('../config/gcpSecrets.js');
 const { publishDomainEvent, publishSchedulerJob } = await import('./pubsub.js');
 const { deletePosterObject, savePoster } = await import('./storage.js');
+const { getStripe } = await import('./stripe.js');
 const { generateEventDescription } = await import('./vertexAi.js');
 const { db, resetMemoryDb } = await import('../db/index.js');
 
@@ -301,5 +302,19 @@ test('generateEventDescription falls back to gemini-3.5-flash-lite when primary 
     else process.env.VERTEX_AI_MODEL = prevModel;
     if (prevMock === undefined) delete process.env.VERTEX_AI_MOCK;
     else process.env.VERTEX_AI_MOCK = prevMock;
+  }
+});
+
+test('getStripe throws exposed 503 when STRIPE_SECRET_KEY is not configured with sk_test_', () => {
+  const prevKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = '';
+  try {
+    assert.throws(
+      () => getStripe(),
+      (err) => err.status === 503 && err.expose === true && /Stripe test mode is not configured/.test(err.message),
+    );
+  } finally {
+    if (prevKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+    else process.env.STRIPE_SECRET_KEY = prevKey;
   }
 });
