@@ -1,7 +1,35 @@
 export const apiUrl = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:4000' : '');
 
+const TAB_TOKEN_KEY = 'campus_events_tab_token';
+
+export function getActiveToken() {
+  if (typeof sessionStorage === 'undefined') return null;
+  return sessionStorage.getItem(TAB_TOKEN_KEY);
+}
+
+export function setActiveToken(token) {
+  if (typeof sessionStorage === 'undefined') return;
+  if (token) {
+    sessionStorage.setItem(TAB_TOKEN_KEY, token);
+  } else {
+    sessionStorage.removeItem(TAB_TOKEN_KEY);
+  }
+}
+
+export function getWsUrl(token) {
+  const base = apiUrl || window.location.origin;
+  const wsBase = base.replace(/^http/i, 'ws').replace(/\/+$/, '');
+  return `${wsBase}/ws?token=${encodeURIComponent(token)}`;
+}
+
+function withAuthHeaders(headers = {}) {
+  const token = getActiveToken();
+  if (!token) return { ...headers };
+  return { ...headers, Authorization: `Bearer ${token}` };
+}
+
 export async function apiRequest(path, options = {}) {
-  const headers = { ...options.headers };
+  const headers = withAuthHeaders(options.headers);
   if (typeof FormData === 'undefined' || !(options.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
   }
@@ -22,7 +50,10 @@ export async function apiRequest(path, options = {}) {
 }
 
 export async function downloadFile(path, filename) {
-  const response = await fetch(`${apiUrl}${path}`, { credentials: 'include' });
+  const response = await fetch(`${apiUrl}${path}`, {
+    headers: withAuthHeaders(),
+    credentials: 'include',
+  });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error || 'Download failed');

@@ -45,6 +45,7 @@ async function startServer() {
   const { getStorageMode } = await import('./services/storage.js');
   const { getAiMode } = await import('./services/vertexAi.js');
   const { getPubSubMode } = await import('./services/pubsub.js');
+  const { attachWebSocketServer } = await import('./services/wsHub.js');
 
   const port = Number(process.env.PORT || 4000);
   if (process.env.NODE_ENV !== 'production') {
@@ -54,6 +55,7 @@ async function startServer() {
   const server = process.env.HOST
     ? app.listen(port, process.env.HOST, onListening)
     : app.listen(port, onListening);
+  attachWebSocketServer(server);
 
   function onListening() {
     console.log(

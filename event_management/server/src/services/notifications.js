@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { db } from '../db/index.js';
 import { commitBatchedWrites, getMapByIds } from '../db/helpers.js';
+import { pushToUser } from './wsHub.js';
 
 let transporter;
 
@@ -37,6 +38,13 @@ export async function notifyUsers(userIds, { title, message, type = 'GENERAL', e
       });
     }),
   );
+
+  for (const userId of uniqueIds) {
+    pushToUser(userId, {
+      type: 'notification',
+      notification: { title, message, type, createdAt: now.toISOString() },
+    });
+  }
 
   const mailer = getTransporter();
   if (!mailer) return;

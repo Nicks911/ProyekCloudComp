@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { apiRequest, downloadFile } from '../api.js';
 
 function isEventOver(event) {
@@ -7,6 +7,7 @@ function isEventOver(event) {
 }
 
 export function StudentDashboard() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [registrations, setRegistrations] = useState([]);
   const [certificates, setCertificates] = useState([]);
   const [qrCodes, setQrCodes] = useState({});
@@ -26,6 +27,36 @@ export function StudentDashboard() {
 
   useEffect(() => {
     load().catch((requestError) => setError(requestError.message));
+  }, [load]);
+
+  useEffect(() => {
+    const paymentState = searchParams.get('payment');
+    const regId = searchParams.get('regId');
+    if (paymentState === 'success' && regId) {
+      apiRequest(`/api/payments/${encodeURIComponent(regId)}`)
+        .then((payment) => {
+          if (payment?.status === 'PAID') {
+            setNotice('Midtrans payment confirmed.');
+          } else {
+            setNotice(`Payment status: ${payment?.status || 'PENDING'}.`);
+          }
+          return load();
+        })
+        .catch((requestError) => setError(requestError.message))
+        .finally(() => {
+          setSearchParams({}, { replace: true });
+        });
+    }
+  }, [load, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    function handleWsMessage(event) {
+      if (event.detail?.type === 'payment.confirmed' || event.detail?.type === 'notification') {
+        load().catch(() => null);
+      }
+    }
+    window.addEventListener('campus-events:ws', handleWsMessage);
+    return () => window.removeEventListener('campus-events:ws', handleWsMessage);
   }, [load]);
 
   async function cancelRegistration(eventId) {
@@ -98,7 +129,7 @@ export function StudentDashboard() {
                 <span className={`status-badge status-badge--${registration.paymentStatus.toLowerCase()}`}>{registration.registrationStatus} · {registration.paymentStatus}</span>
               </div>
               <div className="dashboard-card__actions">
-                {active && registration.paymentStatus === 'PENDING' && <button className="button button--primary" onClick={() => pay(registration.id)}>Pay ${Number(event.price).toFixed(2)}</button>}
+                {active && registration.paymentStatus === 'PENDING' && <button className="button button--primary" onClick={() => pay(registration.id)}>Pay IDR {Math.round(Number(event.price)).toLocaleString('id-ID')}</button>}
                 {active && registration.paymentStatus !== 'PENDING' && <button className="button button--secondary" onClick={() => cancelRegistration(event.id)}>Cancel registration</button>}
                 {active && !attended && <button className="button button--secondary" onClick={() => showQr(event.id)}>Show check-in QR</button>}
                 {certificate && <button className="button button--secondary" onClick={() => downloadFile(`/api/certificates/${certificate.id}/download`, `${certificate.certificateNumber}.svg`)}>Download certificate</button>}

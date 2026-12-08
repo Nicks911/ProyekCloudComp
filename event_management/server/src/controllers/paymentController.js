@@ -97,7 +97,7 @@ export async function createPaymentCheckout(request, response, next) {
 export async function getPaymentStatus(request, response, next) {
   try {
     const paymentSnap = await db.collection('payments').doc(request.params.id).get();
-    const payment = docToObject(paymentSnap);
+    let payment = docToObject(paymentSnap);
     if (!payment) {
       response.status(404).json({ error: 'Payment not found' });
       return;
@@ -110,11 +110,22 @@ export async function getPaymentStatus(request, response, next) {
       return;
     }
 
+    if (payment.status === 'PENDING' && payment.orderId && isMidtransConfigured()) {
+      try {
+        const statusPayload = await getMidtransTransactionStatus(payment.orderId);
+        payment = await applyMidtransStatus(payment, statusPayload);
+      } catch (syncError) {
+        console.warn('Midtrans status sync skipped:', syncError.message);
+      }
+    }
+
     response.json({
       data: {
         id: payment.id,
+        orderId: payment.orderId ?? null,
         amount: Number(payment.amount),
         currency: payment.currency,
+        provider: payment.provider,
         status: payment.status,
         paidAt: toIso(payment.paidAt),
       },
