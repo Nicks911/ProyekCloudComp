@@ -250,3 +250,56 @@ test('generateEventDescription falls back to models.generateContent if interacti
     else process.env.VERTEX_AI_MOCK = prevMock;
   }
 });
+
+test('generateEventDescription falls back to gemini-3.5-flash-lite when primary model returns 429', async () => {
+  resetMemoryDb();
+  const prevProject = process.env.GOOGLE_CLOUD_PROJECT;
+  const prevLocation = process.env.VERTEX_AI_LOCATION;
+  const prevModel = process.env.VERTEX_AI_MODEL;
+  const prevMock = process.env.VERTEX_AI_MOCK;
+  process.env.GOOGLE_CLOUD_PROJECT = 'demo-gcp-project';
+  process.env.VERTEX_AI_LOCATION = 'global';
+  process.env.VERTEX_AI_MODEL = 'gemini-4-hydrogen';
+  process.env.VERTEX_AI_MOCK = 'false';
+
+  const attemptedModels = [];
+  try {
+    const result = await generateEventDescription(
+      { title: 'Cloud Native Workshop' },
+      {
+        clientFactory: () => ({
+          interactions: {
+            async create({ model }) {
+              attemptedModels.push(model);
+              if (model === 'gemini-4-hydrogen') {
+                const err = new Error('Resource exhausted');
+                err.status = 429;
+                throw err;
+              }
+              return { output_text: 'Hands-on workshop generated via fallback model.' };
+            },
+          },
+          models: {
+            async generateContent({ model }) {
+              attemptedModels.push(model);
+              return { text: 'Fallback content' };
+            },
+          },
+        }),
+      },
+    );
+
+    assert.equal(result.model, 'gemini-3.5-flash-lite');
+    assert.deepEqual(attemptedModels, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+    assert.match(result.description, /fallback model/);
+  } finally {
+    if (prevProject === undefined) delete process.env.GOOGLE_CLOUD_PROJECT;
+    else process.env.GOOGLE_CLOUD_PROJECT = prevProject;
+    if (prevLocation === undefined) delete process.env.VERTEX_AI_LOCATION;
+    else process.env.VERTEX_AI_LOCATION = prevLocation;
+    if (prevModel === undefined) delete process.env.VERTEX_AI_MODEL;
+    else process.env.VERTEX_AI_MODEL = prevModel;
+    if (prevMock === undefined) delete process.env.VERTEX_AI_MOCK;
+    else process.env.VERTEX_AI_MOCK = prevMock;
+  }
+});

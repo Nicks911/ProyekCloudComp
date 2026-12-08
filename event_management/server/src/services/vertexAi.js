@@ -20,11 +20,18 @@ export function getVertexAiConfig() {
   const project = (process.env.GOOGLE_CLOUD_PROJECT || '').trim();
   const location = (process.env.VERTEX_AI_LOCATION || DEFAULT_VERTEX_LOCATION).trim();
   const model = (process.env.VERTEX_AI_MODEL || DEFAULT_VERTEX_MODEL).trim();
+  const fallbackModel = (
+    process.env.VERTEX_AI_FALLBACK_MODEL
+    ?? (model === DEFAULT_VERTEX_MODEL ? 'gemini-3.5-flash-lite' : '')
+  ).trim();
+  const fallbackLocation = (process.env.VERTEX_AI_FALLBACK_LOCATION || location).trim();
   const mockEnabled = process.env.VERTEX_AI_MOCK === 'true';
   return {
     project,
     location,
     model,
+    fallbackModel,
+    fallbackLocation,
     mockEnabled,
     configured: Boolean(project) || mockEnabled,
   };
@@ -101,13 +108,13 @@ function extractInteractionText(interaction) {
   return '';
 }
 
-async function callVertexAi({ ai, config, systemInstruction, prompt }) {
+async function callSingleModel({ ai, model, location, systemInstruction, prompt }) {
   let primaryError = null;
 
-  if (config.location === 'global' && ai.interactions?.create) {
+  if (location === 'global' && ai.interactions?.create) {
     try {
       const interaction = await ai.interactions.create({
-        model: config.model,
+        model,
         system_instruction: systemInstruction,
         input: prompt,
         store: false,
@@ -120,24 +127,27 @@ async function callVertexAi({ ai, config, systemInstruction, prompt }) {
       if (text) return text;
 
       console.warn('Vertex AI interactions.create returned empty text; falling back to models.generateContent if available.', {
-        model: config.model,
+        model,
         status: interaction?.status,
         stepTypes: Array.isArray(interaction?.steps) ? interaction.steps.map((s) => s?.type) : null,
       });
     } catch (error) {
+      if (error?.status === 429) {
+        throw error;
+      }
       primaryError = error;
       console.warn('Vertex AI interactions.create failed; falling back to models.generateContent if available:', {
         status: error?.status,
         message: error?.message,
-        model: config.model,
-        location: config.location,
+        model,
+        location,
       });
     }
   }
 
   if (ai.models?.generateContent) {
     const response = await ai.models.generateContent({
-      model: config.model,
+      model,
       contents: prompt,
       config: {
         systemInstruction,
@@ -152,6 +162,43 @@ async function callVertexAi({ ai, config, systemInstruction, prompt }) {
     throw primaryError;
   }
   return '';
+}
+
+async function callVertexAi({ createClient, config, systemInstruction, prompt }) {
+  const ai = createClient(config.location);
+  try {
+    const text = await callSingleModel({
+      ai,
+      model: config.model,
+      location: config.location,
+      systemInstruction,
+      prompt,
+    });
+    if (text) return { text, usedModel: config.model, usedLocation: config.location };
+  } catch (error) {
+    const hasFallback = Boolean(config.fallbackModel && config.fallbackModel !== config.model);
+    if (error?.status !== 429 || !hasFallback) {
+      throw error;
+    }
+    console.warn(`Vertex AI 429 on ${config.model} @ ${config.location}; trying fallback ${config.fallbackModel} @ ${config.fallbackLocation}.`);
+    const fallbackAi = config.fallbackLocation === config.location
+      ? ai
+      : createClient(config.fallbackLocation);
+    const fallbackText = await callSingleModel({
+      ai: fallbackAi,
+      model: config.fallbackModel,
+      location: config.fallbackLocation,
+      systemInstruction,
+      prompt,
+    });
+    return {
+      text: fallbackText,
+      usedModel: config.fallbackModel,
+      usedLocation: config.fallbackLocation,
+    };
+  }
+
+  return { text: '', usedModel: config.model, usedLocation: config.location };
 }
 
 export async function generateEventDescription(rawInput, {
@@ -169,23 +216,30 @@ export async function generateEventDescription(rawInput, {
   }
 
   let description;
+  let usedModel = config.model;
+  let usedLocation = config.location;
   let provider = 'vertex-ai';
 
   if (config.mockEnabled && !clientFactory) {
     description = createMockDescription(input);
     provider = 'vertex-ai-mock';
   } else {
-    const ai = clientFactory
-      ? clientFactory(config)
-      : new GoogleGenAI({
-        vertexai: true,
-        project: config.project,
-        location: config.location,
-      });
+    const createClient = (targetLocation) => (
+      clientFactory
+        ? clientFactory({ ...config, location: targetLocation })
+        : new GoogleGenAI({
+          vertexai: true,
+          project: config.project,
+          location: targetLocation,
+        })
+    );
 
     const { systemInstruction, prompt } = buildPrompts(input);
     try {
-      description = await callVertexAi({ ai, config, systemInstruction, prompt });
+      const result = await callVertexAi({ createClient, config, systemInstruction, prompt });
+      description = result.text;
+      usedModel = result.usedModel;
+      usedLocation = result.usedLocation;
     } catch (error) {
       console.error('Vertex AI generation failed:', {
         status: error?.status,
@@ -204,7 +258,7 @@ export async function generateEventDescription(rawInput, {
   }
 
   if (!description) {
-    throw httpError(502, `Gemini on Vertex AI (${config.model}) returned an empty event description.`, {
+    throw httpError(502, `Gemini on Vertex AI (${usedModel}) returned an empty event description.`, {
       expose: true,
     });
   }
@@ -213,8 +267,8 @@ export async function generateEventDescription(rawInput, {
     await db.collection('aiGenerations').add({
       organizerId,
       title: input.title,
-      model: config.model,
-      location: config.location,
+      model: usedModel,
+      location: usedLocation,
       tone: input.tone,
       language: input.language,
       provider,
@@ -226,8 +280,8 @@ export async function generateEventDescription(rawInput, {
 
   return {
     description,
-    model: config.model,
-    location: config.location,
+    model: usedModel,
+    location: usedLocation,
     provider,
   };
 }
